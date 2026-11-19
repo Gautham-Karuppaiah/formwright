@@ -27,6 +27,9 @@ claude mcp add browser -- /path/to/.venv/bin/fw mcp --browser chrome
 
 On Windows the command is `.venv\Scripts\fw.exe`. `fw mcp` accepts Playwright MCP's usual options.
 
+For secrets supplied during a session, set `FORMWRIGHT_SECRETS_FILE` to a JSON file shaped like
+`{"secrets":{"SECRET_NAME":"value"}}`. The server refreshes it before each tool call; agents type the secret name.
+
 ## Practice forms
 
 `bench/site` has 21 forms built with react-select, MUI, Headless UI, Downshift and react-datepicker. Each one is

@@ -37,11 +37,14 @@ def last_request_tokens(stream):
     return size
 
 
-def hook_settings(stream, tokens):
+def hook_settings(stream, tokens, control=None):
     """--settings JSON for one session: the hook below after every tool call."""
     cmd = f'"{sys.executable}" "{Path(__file__).resolve()}"'
-    return json.dumps({"hooks": {"PostToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": cmd}]}]}}), \
-        {"FORMWRIGHT_SPLIT_STREAM": str(stream), "FORMWRIGHT_SPLIT_TOKENS": str(tokens)}
+    env = {"FORMWRIGHT_SPLIT_STREAM": str(stream), "FORMWRIGHT_SPLIT_TOKENS": str(tokens)}
+    if control:
+        env["FORMWRIGHT_SESSION_CONTROL"] = str(control)
+    hook = [{"matcher": "", "hooks": [{"type": "command", "command": cmd}]}]
+    return json.dumps({"hooks": {"PostToolUse": hook, "PostToolUseFailure": hook}}), env
 
 
 def _text(content):
@@ -62,8 +65,9 @@ def actions(stream):
         if m.get("type") == "assistant":
             for c in content or []:
                 if c.get("type") == "tool_use":
+                    if c["id"] not in calls:
+                        order.append(c["id"])
                     calls[c["id"]] = [TOOL.sub("", c["name"]), c.get("input") or {}, ""]
-                    order.append(c["id"])
                 elif c.get("type") == "text" and c.get("text", "").strip():
                     said.append(c["text"].strip())
         elif m.get("type") == "user" and isinstance(content, list):
@@ -141,9 +145,11 @@ def log_text(streams):
 def note(streams, log_path):
     lines, url, said = record(streams)
     return ("\n\nCONTINUING AN EARLIER SESSION\n"
-            f"An earlier session of yours worked on this application and was ended only to keep its history short. The "
-            f"browser is still open on the page it reached ({url}), with everything it entered. Don't start over: look at "
-            f"the page and carry on from where it stopped. Every action it took, oldest first, with what the tools said "
+            f"An earlier session worked on this application; this is a fresh session, possibly with a different model. The "
+            f"browser is still open on the page it reached ({url}), with everything it entered. Preserve verified work, "
+            f"but reconsider unsuccessful assumptions and approaches. The record includes failed attempts, not instructions "
+            f"to repeat them. Inspect the current page. Reconcile saved rows and delivery before repeating Add, Save "
+            f"or Submit; an uncertain send must never be repeated. Every action it took, oldest first, with what the tools said "
             f"back:\n" + "\n".join(f"- {ln}" for ln in lines) +
             ("\nIts last words: " + " / ".join(_short(w, 300) for w in said) if said else "") +
             f"\nIts full log (every call and reply) is the file {log_path}: search it with Grep only if you need something "
@@ -151,6 +157,20 @@ def note(streams, log_path):
 
 
 if __name__ == "__main__":
-    json.load(sys.stdin)
-    if last_request_tokens(os.environ["FORMWRIGHT_SPLIT_STREAM"]) >= int(os.environ["FORMWRIGHT_SPLIT_TOKENS"]):
+    payload = json.load(sys.stdin)
+    control = {}
+    if os.environ.get("FORMWRIGHT_SESSION_CONTROL"):
+        control = json.loads(Path(os.environ["FORMWRIGHT_SESSION_CONTROL"]).read_text())
+    warning = None
+    if control.get("progress_file"):
+        # This file is also an executable hook, outside package import resolution.
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from formwright.stall import poll
+        warning = poll(os.environ["FORMWRIGHT_SESSION_CONTROL"], control["progress_file"])
+        control = json.loads(Path(os.environ["FORMWRIGHT_SESSION_CONTROL"]).read_text())
+    if control.get("route"):
+        print(json.dumps({"continue": False, "stopReason": "controller handover requested; stop browser actions now"}))
+    elif warning:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": payload.get("hook_event_name", "PostToolUse"), "additionalContext": warning}}))
+    elif not any(control.get(k) for k in ("send_pending", "approval_pending", "uncertain_delivery", "applicant_pending")) and last_request_tokens(os.environ["FORMWRIGHT_SPLIT_STREAM"]) >= int(os.environ["FORMWRIGHT_SPLIT_TOKENS"]):
         print(json.dumps({"continue": False, "stopReason": "history limit reached: the run goes on in a new session"}))

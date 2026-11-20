@@ -72,3 +72,13 @@ class Handoff(unittest.TestCase):
                 self.assertEqual(bool(r.stdout), stop)
                 if stop:
                     self.assertFalse(json.loads(r.stdout)["continue"])
+
+    def test_help_request_stops_even_below_context_limit_and_send_pending_defers_split(self):
+        p = self.stream("session.jsonl", [{"type": "assistant", "message": {"usage": {"input_tokens": 80000}}}])
+        control = self.root / "control.json"
+        for state, stop in [({"route": "sonnet"}, True), ({"send_pending": True}, False)]:
+            control.write_text(json.dumps(state))
+            _, env = handoff.hook_settings(p, 80000, control)
+            r = subprocess.run([sys.executable, handoff.__file__], input="{}", text=True, capture_output=True,
+                               env={**os.environ, **env}, check=True)
+            self.assertEqual(bool(r.stdout), stop)

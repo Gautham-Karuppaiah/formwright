@@ -1,0 +1,190 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Choice widgets</title>
+<style>
+  body { font-family: sans-serif; max-width: 760px; margin: 20px auto; }
+  section { border: 1px solid #ccc; padding: 10px; margin: 10px 0; }
+  .lbl { font-weight: bold; margin-bottom: 6px; }
+  .pop { border: 1px solid #888; background: #fff; max-height: 220px; overflow-y: auto; position: relative; }
+  .pop [role=option], .opt { padding: 4px 8px; cursor: pointer; }
+  .pop [role=option]:hover { background: #eef; }
+  .chip, .card, .star { display: inline-block; border: 1px solid #999; padding: 4px 10px; margin: 2px; cursor: pointer; border-radius: 12px; }
+  .chip.on, .card.on { background: #246; color: #fff; }
+  .card { border-radius: 4px; padding: 16px; }
+  .star { border: none; font-size: 22px; color: #bbb; }
+  .star.on { color: #e90; }
+  .pill { display: inline-block; background: #def; padding: 2px 8px; border-radius: 8px; }
+  button[aria-pressed=true], button[aria-checked=true] { background: #246; color: #fff; }
+</style></head>
+<body>
+<h1>Choice widgets</h1>
+<p>Each section is one question. Everything here is operable by a person with a mouse or keyboard.</p>
+
+<!-- W1: a button that opens a list; after a pick the page throws the button away and draws a new one -->
+<section id="w1"><div class="lbl" id="w1l">Degree*</div><div class="slot"></div></section>
+<!-- W2: the same, but the button is kept and only its text changes -->
+<section id="w2"><div class="lbl" id="w2l">Seniority*</div><div class="slot"></div></section>
+<!-- W3: a div acting as a button (role=button), replaced after a pick -->
+<section id="w3"><div class="lbl" id="w3l">Shirt size</div><div class="slot"></div></section>
+<!-- W4: an on/off toggle button -->
+<section id="w4"><div class="lbl" id="w4l">Willing to relocate</div>
+  <button type="button" id="w4b" aria-pressed="false" aria-labelledby="w4l">Off</button></section>
+<!-- W5: a switch -->
+<section id="w5"><div class="lbl" id="w5l">Email me about new roles</div>
+  <button type="button" id="w5b" role="switch" aria-checked="false" aria-labelledby="w5l"></button></section>
+<!-- W6: segmented buttons, one pressed -->
+<section id="w6"><div class="lbl" id="w6l">Work mode</div>
+  <div role="group" aria-labelledby="w6l">
+    <button type="button" aria-pressed="false">Remote</button><button type="button" aria-pressed="false">Hybrid</button><button type="button" aria-pressed="false">Onsite</button>
+  </div></section>
+<!-- W7: chips with no roles at all; selection shown only by colour -->
+<section id="w7"><div class="lbl">Skills (pick all that apply)</div>
+  <span class="chip">Python</span><span class="chip">Java</span><span class="chip">SQL</span><span class="chip">Go</span></section>
+<!-- W8: cards with no roles, one chosen -->
+<section id="w8"><div class="lbl">Preferred team</div>
+  <div class="card">Platform</div><div class="card">Data</div><div class="card">Frontend</div></section>
+<!-- W9: star rating, plain spans -->
+<section id="w9"><div class="lbl">Rate your English (1-5)</div>
+  <span class="star" title="1 star">★</span><span class="star" title="2 stars">★</span><span class="star" title="3 stars">★</span><span class="star" title="4 stars">★</span><span class="star" title="5 stars">★</span></section>
+<!-- W10: search box whose list ignores typing until Enter; first 11 of 300 shown alphabetically -->
+<section id="w10"><div class="lbl" id="w10l">Field of Study</div>
+  <div class="chosen"></div>
+  <input id="w10i" role="combobox" aria-expanded="false" aria-labelledby="w10l" placeholder="Search" autocomplete="off">
+  <div class="hint">The field will alphabetically return the first 100 results and can also return specified matches.</div>
+  <div class="pop" id="w10p" role="listbox" hidden></div></section>
+<!-- W11: list drawn only where it is scrolled to (virtualized): 200 items, about 10 in the page at once -->
+<section id="w11"><div class="lbl" id="w11l">Country of residence</div><div class="slot"></div></section>
+<!-- W13: a date part box whose accessibility value never changes ("12") and that drops typed text when left -->
+<section id="w13"><div class="lbl">Start date</div>
+  <input id="w13m" role="spinbutton" aria-label="Month" aria-valuenow="12" aria-valuemin="1" aria-valuemax="12" placeholder="MM" size="3">
+  <span>/ 2007</span><div id="w13s" role="status"></div></section>
+<!-- W12: a plain button that is not a question (adds a row): never a field's control -->
+<section id="w12"><div class="lbl">Previous jobs</div><div class="rows"></div>
+  <button type="button" id="w12b">Add another</button></section>
+
+<script>
+const T = {};
+const save = () => { document.documentElement.dataset.truth = JSON.stringify(T); };
+save();
+const $ = (s, r = document) => r.querySelector(s);
+const closeAll = () => document.querySelectorAll('.pop.float').forEach(p => p.remove());
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAll(); });
+
+function listPopup(anchor, options, onPick) {
+  closeAll();
+  const pop = document.createElement('div');
+  pop.className = 'pop float'; pop.setAttribute('role', 'listbox');
+  for (const o of options) {
+    const d = document.createElement('div'); d.setAttribute('role', 'option'); d.textContent = o;
+    d.addEventListener('click', () => { pop.remove(); onPick(o); });
+    pop.appendChild(d);
+  }
+  anchor.after(pop);
+  return pop;
+}
+
+// W1/W2/W3: button pickers
+function picker(sec, key, label, options, { replace, tag }) {
+  const slot = $('.slot', $('#' + sec));
+  const make = shown => {
+    const b = document.createElement(tag === 'div' ? 'div' : 'button');
+    if (tag === 'div') { b.setAttribute('role', 'button'); b.tabIndex = 0; } else b.type = 'button';
+    b.setAttribute('aria-haspopup', 'listbox');
+    b.setAttribute('aria-label', `${label} ${shown}${label.endsWith('*') ? '' : ''} Required`.replace('* ', ' '));
+    b.textContent = shown;
+    const open = () => listPopup(b, options, pick => {
+      T[key] = pick; save();
+      if (replace) { const nb = make(pick); b.replaceWith(nb); }
+      else { b.textContent = pick; b.setAttribute('aria-label', `${label} ${pick} Required`); }
+    });
+    b.addEventListener('click', open);
+    b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); open(); } });
+    return b;
+  };
+  slot.appendChild(make('Select One'));
+}
+picker('w1', 'degree', 'Degree', ['Select One', 'Some College', "Associate's", "Bachelor's (B.A., B.S., B.B.A.)", "Master's", 'Doctorate', 'Diploma'], { replace: true });
+picker('w2', 'seniority', 'Seniority', ['Select One', 'Intern', 'Junior', 'Mid', 'Senior'], { replace: false });
+picker('w3', 'shirt', 'Shirt size', ['Select One', 'S', 'M', 'L', 'XL'], { replace: true, tag: 'div' });
+
+// W4 toggle
+$('#w4b').addEventListener('click', e => { const on = e.currentTarget.getAttribute('aria-pressed') !== 'true';
+  e.currentTarget.setAttribute('aria-pressed', on); e.currentTarget.textContent = on ? 'On' : 'Off'; T.relocate = on; save(); });
+// W5 switch
+$('#w5b').addEventListener('click', e => { const on = e.currentTarget.getAttribute('aria-checked') !== 'true';
+  e.currentTarget.setAttribute('aria-checked', on); T.emails = on; save(); });
+// W6 segmented
+for (const b of document.querySelectorAll('#w6 button')) b.addEventListener('click', () => {
+  for (const x of document.querySelectorAll('#w6 button')) x.setAttribute('aria-pressed', x === b);
+  T.mode = b.textContent; save(); });
+// W7 chips (multi)
+for (const c of document.querySelectorAll('#w7 .chip')) c.addEventListener('click', () => {
+  c.classList.toggle('on'); T.skills = [...document.querySelectorAll('#w7 .chip.on')].map(x => x.textContent); save(); });
+// W8 cards (single)
+for (const c of document.querySelectorAll('#w8 .card')) c.addEventListener('click', () => {
+  for (const x of document.querySelectorAll('#w8 .card')) x.classList.toggle('on', x === c); T.team = c.textContent; save(); });
+// W9 stars
+document.querySelectorAll('#w9 .star').forEach((s, i, all) => s.addEventListener('click', () => {
+  all.forEach((x, j) => x.classList.toggle('on', j <= i)); T.english = i + 1; save(); }));
+
+// W13: what is typed is thrown away on leaving; the page says what it holds
+$('#w13m').addEventListener('blur', e => { e.target.value = ''; T.month = ''; save();
+  $('#w13s').textContent = 'current value is MM/2007'; });
+
+// W12: adds a row per click
+$('#w12b').addEventListener('click', () => { const r = document.createElement('div'); r.textContent = 'Job ' + ((T.rows || 0) + 1);
+  $('#w12 .rows').appendChild(r); T.rows = (T.rows || 0) + 1; save(); });
+
+// W10: 300 subjects; typing does nothing until Enter
+const SUBJECTS = (() => {
+  const base = ['Accounting', 'Acoustics', 'Actuarial Science', 'Advertising', 'Aerospace Engineering', 'African Studies', 'Agricultural Business',
+    'Agricultural Economics', 'Agricultural Education', 'Agronomy', 'Anatomy', 'Animal Science', 'Anthropology', 'Applied Mathematics', 'Archaeology',
+    'Architecture', 'Art History', 'Astronomy', 'Biochemistry', 'Biology', 'Biomedical Engineering', 'Botany', 'Business Administration',
+    'Chemical Engineering', 'Chemistry', 'Civil Engineering', 'Classics', 'Communications', 'Computer and Information Science', 'Computer Engineering',
+    'Computer Graphics', 'Computer Systems Analysis', 'Criminology', 'Dance', 'Data Science', 'Dentistry', 'Design', 'Drama', 'Ecology', 'Economics',
+    'Education', 'Electrical Engineering', 'English', 'Environmental Science', 'Finance', 'Geography', 'Geology', 'History', 'Information Technology',
+    'Journalism', 'Law', 'Linguistics', 'Marketing', 'Mathematics', 'Mechanical Engineering', 'Medicine', 'Music', 'Nursing', 'Philosophy', 'Physics',
+    'Political Science', 'Psychology', 'Sociology', 'Statistics', 'Zoology'];
+  const out = [...base];
+  for (let i = 0; out.length < 300; i++) out.push(`${base[i % base.length]} ${['Studies', 'Technology', 'Management', 'Policy'][Math.floor(i / base.length) % 4]}`);
+  return out.sort((a, b) => a.localeCompare(b));
+})();
+(() => {
+  const inp = $('#w10i'), pop = $('#w10p'), chosen = $('#w10 .chosen');
+  const show = list => { pop.innerHTML = ''; for (const s of list.slice(0, 11)) {
+      const d = document.createElement('div'); d.setAttribute('role', 'option'); d.textContent = s;
+      d.addEventListener('mousedown', e => e.preventDefault());
+      d.addEventListener('click', () => { T.subject = s; save(); chosen.innerHTML = `<span class="pill">${s}</span>`; inp.value = ''; pop.hidden = true; inp.setAttribute('aria-expanded', 'false'); });
+      pop.appendChild(d); }
+    pop.hidden = false; inp.setAttribute('aria-expanded', 'true'); };
+  inp.addEventListener('focus', () => show(SUBJECTS));
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const q = inp.value.toLowerCase(); show(SUBJECTS.filter(s => s.toLowerCase().includes(q))); } });
+  inp.addEventListener('blur', () => setTimeout(() => { if (!T.subject) inp.value = ''; pop.hidden = true; inp.setAttribute('aria-expanded', 'false'); }, 150));
+})();
+
+// W11: virtualized list of 200 countries
+(() => {
+  const C = [];
+  const names = ['Albania', 'Argentina', 'Australia', 'Austria', 'Bangladesh', 'Belgium', 'Bhutan', 'Brazil', 'Canada', 'Chile', 'China', 'Colombia',
+    'Denmark', 'Egypt', 'Finland', 'France', 'Germany', 'Ghana', 'Greece', 'Hungary', 'Iceland', 'India', 'Indonesia', 'Ireland', 'Italy', 'Japan',
+    'Kenya', 'Malaysia', 'Mexico', 'Nepal', 'Netherlands', 'Norway', 'Oman', 'Peru', 'Poland', 'Portugal', 'Qatar', 'Singapore', 'Spain', 'Sri Lanka',
+    'Sweden', 'Thailand', 'Turkey', 'Uganda', 'United Arab Emirates', 'United Kingdom', 'United States', 'Vietnam', 'Zambia'];
+  for (const n of names) { C.push(n); for (let k = 1; k <= 3; k++) C.push(`${n} (region ${k})`); }
+  C.sort((a, b) => a.localeCompare(b));
+  const slot = $('#w11 .slot'), ROW = 26, VIS = 9;
+  const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-haspopup', 'listbox'); b.setAttribute('aria-labelledby', 'w11l'); b.textContent = 'Choose a country';
+  slot.appendChild(b);
+  b.addEventListener('click', () => {
+    closeAll();
+    const pop = document.createElement('div'); pop.className = 'pop float'; pop.setAttribute('role', 'listbox'); pop.style.height = (ROW * VIS) + 'px';
+    const inner = document.createElement('div'); inner.style.height = (C.length * ROW) + 'px'; inner.style.position = 'relative'; pop.appendChild(inner);
+    const draw = () => { inner.innerHTML = ''; const first = Math.floor(pop.scrollTop / ROW);
+      for (let i = first; i < Math.min(C.length, first + VIS + 1); i++) {
+        const d = document.createElement('div'); d.setAttribute('role', 'option'); d.textContent = C[i];
+        d.style.position = 'absolute'; d.style.top = (i * ROW) + 'px'; d.style.height = ROW + 'px';
+        d.addEventListener('click', () => { T.country = C[i]; save(); b.textContent = C[i]; pop.remove(); });
+        inner.appendChild(d); } };
+    pop.addEventListener('scroll', draw); b.after(pop); draw();
+  });
+})();
+</script>
+</body></html>

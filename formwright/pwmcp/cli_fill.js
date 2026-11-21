@@ -2,7 +2,7 @@
 // formwright_fill for Playwright CLI users: `formwright-fill '<fields JSON>'` (or --file=fields.json) fills the fields
 // in the CLI session's current page and prints the same per-field report as the MCP tool.
 // The CLI can't load extra commands, but its run-code runs a script inside the browser session itself, where the
-// snapshot's element refs resolve. So fill.js and read.js, unchanged, are inlined into one run-code script with a
+// snapshot's element refs resolve. So fill.js and notes.js, unchanged, are inlined into one run-code script with a
 // small stand-in for the MCP tab they expect. run-code has no require or process; the stand-ins below cover that.
 const fs = require('fs');
 const path = require('path');
@@ -29,8 +29,8 @@ function script(list) {
 const process = { env: ${JSON.stringify(env)}, stderr: { write() {} } };
 const mods = {};
 const load = (name, body) => { const module = { exports: {} }; body(module, n => mods[n.replace('./', '')]); mods[name] = module.exports; };
-load('read', (module, require) => {
-${src('read.js')}
+load('notes', (module, require) => {
+${src('notes.js')}
 });
 load('fill', (module, require) => {
 ${src('fill.js')}

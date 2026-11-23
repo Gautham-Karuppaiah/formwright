@@ -1,0 +1,17 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Reach</title></head>
+<body>
+<h1>Reach</h1>
+<!-- a honeypot: drawn wholly outside the page, no scrolling shows it -->
+<div style="position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden"><label>Zwebsite <input id="web" type="text"></label></div>
+<!-- a see-through honeypot: on the page, but nothing of it shows -->
+<div style="opacity:0"><label>Zfaded <input id="faded" type="text"></label></div>
+<label>Zportfolio <input id="port" type="text"></label>
+<!-- a dialog that scrolls on its own: its last box lies past the page's own scroll area, a person scrolls the dialog -->
+<div role="dialog" aria-label="Zdialog" style="position:fixed;top:40px;right:20px;width:260px;height:120px;overflow:auto;border:1px solid #888;background:#fff">
+  <div style="height:5000px">Scroll down</div>
+  <label>Zscrolled <input id="scrolled" type="text"></label>
+</div>
+<!-- an inline box that claims overflow: overflow does not apply to inline boxes, it clips nothing, its box shows -->
+<span style="overflow:auto"><div><label>Zinline <input id="inline" type="text"></label></div></span>
+</body></html>

@@ -1,0 +1,73 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Segmented date</title>
+<style>
+  .seg { position: relative; display: inline-block; width: 160px; height: 32px; border: 1px solid #888; font: 16px monospace; }
+  .seg input { position: absolute; top: 0; width: 60px; height: 30px; border: 0; color: transparent; background: transparent; }
+  .seg .m { left: 0; } .seg .y { left: 60px; width: 100px; }
+  /* the shown date is a layer over both boxes: a person presses the part they mean, the boxes underneath never get the press */
+  .seg .show { position: absolute; inset: 0; padding: 6px; background: #fff; cursor: text; }
+</style></head>
+<body>
+<h1>Segmented date</h1>
+<!-- A month/year date in two spin boxes under one shown layer, the way a common hiring site draws it:
+     - the widget keeps its own cursor (month or year) and its own digits; keys go to the cursor's part, whichever box
+       has the focus, and focus entering the group puts the cursor back on month;
+     - only a press on the shown layer moves the cursor: on its left part to month, on its right part to year;
+     - two month digits (or one above 1) finish month and move the cursor to year;
+     - Backspace empties the cursor's part;
+     - a value written straight into a box (no keys) is thrown away at the next redraw. -->
+<div role="group" aria-label="Zstart">
+  <div class="seg" id="start">
+    <input class="m" role="spinbutton" aria-label="Month" aria-valuemin="1" aria-valuemax="12" aria-valuetext="MM">
+    <input class="y" role="spinbutton" aria-label="Year" aria-valuemin="1900" aria-valuemax="2100" aria-valuetext="YYYY">
+    <div class="show" aria-hidden="true">MM/YYYY</div>
+  </div>
+</div>
+<p>Sent: <output id="sent"></output></p>
+<button id="save" type="button">Save</button>
+<script>
+  // Save reports what the page would send (for model probes: ?run=ID)
+  document.getElementById('save').addEventListener('click', () =>
+    fetch('/save?run=' + encodeURIComponent(new URLSearchParams(location.search).get('run') || '') +
+          '&d=' + encodeURIComponent(document.getElementById('sent').textContent)).catch(() => {}));
+</script>
+<script>
+for (const seg of document.querySelectorAll('.seg')) {
+  const m = seg.querySelector('.m'), y = seg.querySelector('.y'), show = seg.querySelector('.show');
+  const st = { month: '', year: '', cursor: 'month', inside: false };
+  const draw = () => {
+    m.value = st.month; y.value = st.year;
+    m.setAttribute('aria-valuetext', st.month || 'MM'); y.setAttribute('aria-valuetext', st.year || 'YYYY');
+    m.setAttribute('aria-valuenow', st.month || ''); y.setAttribute('aria-valuenow', st.year || '');
+    show.textContent = `${st.month || 'MM'}/${st.year || 'YYYY'}`;
+    document.getElementById('sent').textContent = `${st.month}/${st.year}`;
+  };
+  seg.addEventListener('focusin', () => { if (!st.inside) { st.inside = true; st.cursor = 'month'; } });
+  seg.addEventListener('focusout', e => { if (!seg.contains(e.relatedTarget)) { st.inside = false; setTimeout(draw, 0); } });
+  show.addEventListener('mousedown', e => {
+    e.preventDefault();
+    st.inside = true;
+    st.cursor = e.offsetX < 60 ? 'month' : 'year';
+    (st.cursor === 'month' ? m : y).focus();
+  });
+  for (const box of [m, y]) {
+    box.addEventListener('keydown', e => {
+      if (e.key === 'Backspace') { st[st.cursor] = ''; e.preventDefault(); draw(); return; }
+      if (e.key === 'Tab') return;
+      e.preventDefault();
+      if (!/^\d$/.test(e.key)) return;
+      if (st.cursor === 'month') {
+        st.month = (st.month.length >= 2 ? '' : st.month) + e.key;
+        if (st.month.length === 2 || +st.month > 1) { st.month = st.month.padStart(2, '0'); st.cursor = 'year'; y.focus(); }
+      } else {
+        st.year = (st.year.length >= 4 ? '' : st.year) + e.key;
+      }
+      draw();
+    });
+    // a value written without keys: the next redraw puts the widget's own back
+    box.addEventListener('input', () => setTimeout(draw, 0));
+  }
+  draw();
+}
+</script>
+</body></html>

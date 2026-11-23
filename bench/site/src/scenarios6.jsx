@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { Shell, Actions } from "./scenarios";
 import { useKept, useForm } from "./store";
 
-function NearText({ k, text, placeholder }) {
+export function NearText({ k, text, placeholder }) {
   const { fields, set, redraw } = useForm();
   return (
     <div className="row">
@@ -18,7 +18,7 @@ function NearText({ k, text, placeholder }) {
 }
 
 // The box is the dropdown: it shows the picked option as its text. typeable: typing filters the list.
-function BoxPick({ k, label, options, typeable }) {
+export function BoxPick({ k, label, options, typeable }) {
   const { fields, set, meta } = useForm();
   const [open, setOpen] = useKept(`BoxPick.open.${k}`, false);
   const [q, setQ] = useKept(`BoxPick.q.${k}`, null);

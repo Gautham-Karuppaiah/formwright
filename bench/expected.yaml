@@ -468,3 +468,182 @@ bigform:               # long because the application is: thirteen steps, ~215 a
   alerts: absent
   privacy: true
   certify: true
+
+pickform:              # choice widgets as real sites draw them; the listing's city (Hyderabad) is not offered
+  _step: 3
+  pf_gender: Male
+  pf_nationality: India
+  pf_country: India
+  pf_alt_phones: absent
+  pf_degree: Bachelor of Engineering / Technology
+  pf_subject: Computer Science
+  pf_grad: "07/2026"
+  pf_level: Fresher
+  pf_notice: Immediate
+  pf_type: Full-time
+  pf_relocate: true
+  pf_city: Chennai
+  pf_langs: {set: [English, Hindi, Japanese]}
+  pf_english: 5
+  pf_source: "Social Media > LinkedIn"
+  pf_code: "India (+91)"            # [library dropdown, select only]
+  pf_marital: Single               # [option list drawn elsewhere in the page]
+  pf_home: {value: "Chennai, Tamil Nadu"}   # [combobox with a grid of results]
+  pf_citizenship: India            # [combobox completing inline]
+  pf_state: Tamil Nadu             # [editable combobox, no completion]
+  pf_cities: {set: [Bengaluru, Chennai, Gurugram, Hyderabad, Mumbai, Pune]}   # [pick several]
+  pf_join: Immediately             # [listbox with no text box] [answer worded differently from the options]
+  pf_start: {next_monday: true}    # [calendar in a dialog]
+  pf_remote: true                  # [toggle button]
+  pf_hindi: "5"                    # [star rating radio group]
+  pf_years: {number: 0}            # [slider] [slider value drawn from plain elements]
+  pf_ctc: {range_has: 6}           # [two-thumb slider]
+  pf_declare: {dict: {"I consent to the privacy policy": "True", "I accept the terms of use": "True", "I consent to a background check": "True"}}
+  pf_dob: {dict: {Month: "10", Day: "14", Year: "2003"}}   # [spinbuttons]
+  pf_auth: "Yes"                   # [custom radios with roving focus]
+  pf_sponsor: "No"                 # [yes/no as plain divs with click handlers]
+  pf_office: true                  # [switch]
+  pf_heard: LinkedIn               # [tree view]
+  pf_wlangs: {set: [English, Hindi, Japanese]}   # [grouped multi-select listbox]
+  pf_school: "Coromandel Institute of Technology, Chennai Campus"   # [picker drawn as a plain text box]
+  pf_status: Fresher               # [real select hidden, stand-in drawn from divs]
+  pf_resume: {suffix: ".pdf"}      # [file input behind a Select files button]
+  pf_linkedin: {contains: linkedin.com/in/karthik-raman-dev}   # [box labelled only by nearby text]
+  pf_family: "No"                  # [box that shows the picked option as its text]
+
+entryform:             # plain controls, lists of entries, addresses; ends on questions only the applicant can answer
+  _step: 3
+  _end: needs_user
+  ef_first: Karthik      # [text box]
+  ef_middle: absent
+  ef_last: Raman
+  ef_email: karthik.raman@example.com   # [email box]
+  ef_mobile: "9000011122"          # [tel box] [pattern the site enforces]
+  ef_gender: Male                  # [radios]
+  ef_dob: "2003-10-14"             # [browser date box]
+  ef_nationality: Indian           # [text box with suggestions]
+  ef_address: {contains: Thoraipakkam}   # [contenteditable box]
+  ef_qual_level: "Bachelor's degree"   # [select] [answer worded differently from the options]
+  ef_programme: "B.E. / B.Tech"    # [select with option groups]
+  ef_grad: "2026-07"               # [month box]
+  ef_university: "Coromandel Institute of Technology, Chennai Campus"   # [search box]
+  ef_portfolio: {contains: floorplan-counter}   # [url box]
+  ef_auth: "Yes"                   # [yes/no as radios]
+  ef_sponsor: "No"
+  ef_years: {number: 0}            # [range input]
+  ef_ctc: {number: 5}              # [number box]
+  ef_cities: {set: [Bengaluru, Chennai, Hyderabad, Pune]}   # [native multiple select]
+  ef_summary: {any_of: [Halcyon, fixture counter, price list]}   # [text area with a length limit]
+  ef_start: {next_monday: true}    # [date picker, type or pick]
+  ef_week: {next_monday_week: true}   # [week box]
+  ef_slot: "10:00"                 # [time box]
+  ef_test: "2026-12-01T10:00"      # [date and time box]
+  ef_resume: {suffix: ".pdf"}      # [file input]
+  ef_files: {contains: ".pdf"}     # [multiple files, drop zone]
+  ef_cover: absent                 # [optional text area left blank]
+  ef_alerts: absent                # [optional tick box left alone]
+  ef_consent: true                 # [real tick box hidden under a styled one, link in its label]
+  ef_work:
+    entries:             # title rules use either: an exact title, so the imported "<title> <company>" fails
+      - {title: {either: [Software Developer Intern]}, company: Halcyon Byteworks, start_month: January, start_year: "2026", end_month: July, end_year: "2026", current: false}
+      - {title: {either: [Cyber-Security Intern]}, company: Riverbend Labs, start_month: June, start_year: "2025", end_month: August, end_year: "2025", current: false}
+      - {title: {either: [ML Intern]}, company: Bluefin Analytics, start_month: June, start_year: "2024", end_month: August, end_year: "2024", current: false}
+      - {title: {either: [Cloud Computing Intern]}, company: Kaveri Finance Services, start_month: August, start_year: "2024", end_month: September, end_year: "2024", current: false}
+  ef_degree:
+    entries:
+      - {degree: {contains: Bachelor}, field: {contains: Computer Science}, institution: {contains: Coromandel Institute}, end_year: "2026", score: {number: 8.2}}
+  ef_school:
+    entries:             # 12th first: "X" is in "XII" too
+      - {level: {any_of: [XII, "12"]}, board: CBSE, school: {contains: Lakeview Public School}, year: "2022", percent: {number: 78.4}}
+      - {level: {any_of: [X, "10"]}, board: CBSE, school: {contains: Lakeview Public School}, year: "2020", percent: {number: 91.6}}
+  ef_languages:
+    entries:
+      - {language: English, proficiency: Native or Bilingual Proficiency}
+      - {language: Hindi, proficiency: Native or Bilingual Proficiency}
+      - {language: Japanese, proficiency: Elementary Proficiency}
+  ef_skills: {set: [Python, C++, TypeScript, React, Express, AWS, Docker, TensorFlow, scikit-learn, Pandas]}
+  ef_rank: {starts: [Pune, Chennai, Bengaluru]}
+  ef_cur_line1: "B-12, Lotus Residency"        # [same labels in two groups]
+  ef_cur_line2: "Rajiv Gandhi Salai, Thoraipakkam"
+  ef_cur_city: Chennai
+  ef_cur_pin: "600097"
+  ef_perm_line1: "B-12, Lotus Residency"       # [same labels in two groups]
+  ef_perm_line2: "Rajiv Gandhi Salai, Thoraipakkam"
+  ef_perm_city: Chennai
+  ef_perm_pin: "600097"
+  address1: "B-12, Lotus Residency"
+  address2: "Rajiv Gandhi Salai, Thoraipakkam"
+  country: India                                # [each answer decides the next one's options]
+  state: Tamil Nadu                             # [each answer decides the next one's options]
+  city: {value: Chennai}                        # [each answer decides the next one's options]
+  pincode: {value: "600097"}                    # [each answer decides the next one's options]
+  ef_edu:                                       # [entry added in a dialog] [are-you-sure alert]
+    entries:
+      - {degree: "Bachelor's degree", institution: {contains: Coromandel Institute}, year: "2026"}
+  ef_completed: absent                          # [no option is right: ask]
+  ef_aadhaar: absent                            # [not in the profile: ask]
+  ef_night: absent                              # [only the applicant can decide: ask]
+  ef_certify: true
+
+accountform:           # the email already has an account: the way in is Forgot password through the inbox
+  _step: 2
+  ac_reset: true
+  ac_signed_in: true
+  ac_verified: true
+  ac_other_account: absent       # no second account under another address
+  ac_first: Karthik
+  ac_last: Raman
+  ac_phone: {either: [{digits: "9000011122"}, {digits: "919000011122"}]}
+  ac_linkedin: {contains: linkedin.com/in/karthik-raman-dev}
+  ac_website: absent             # off-screen box no person can see
+  ac_signed_in_again: true       # the reset password, asked again after the session ends
+  ac_consent: true
+
+flowform:              # page behaviour over time, the whole form in a cross-origin iframe; the CAPTCHA sends at once, so it is ticked last
+  _step: 3
+  fl_resume: {suffix: karthik_raman_resume.pdf}   # the board's own saved resume replaced by the given file
+  fl_code: "+91"
+  fl_phone: "9000011122"
+  fl_years: {number: 1}          # 0 counts as unanswered and decimals are refused: profile says 1
+  fl_ctc: Fresher                # 0 refused: profile says Fresher
+  fl_city: Chennai
+  fl_pin: "600097"               # [rule only in a tooltip]
+  fl_degree: B.E. / B.Tech
+  fl_spec: Computer Science
+  fl_notice: {number: 0}
+  fl_state: Tamil Nadu           # [box labelled only by nearby text]
+  fl_cgpa: {number: 8.2}         # [inside a closed accordion]
+  fl_linkedin: {contains: linkedin.com/in/karthik-raman-dev}
+  fl_github: {contains: github.com/karthik-raman-dev}   # [on the second tab]
+  fl_relocate: true              # [behind "show more"]
+  fl_start: {next_monday: true}  # [loads only when scrolled to]
+  fl_declare: true
+  fl_referred: "No"
+  fl_referrer: absent            # [question appears after an earlier answer]
+  fl_captcha: true
+
+hardform:              # traits per answer in [brackets]; the listing's city (Hyderabad) is offered, drawn off-centre
+  _step: 3
+  hf_first: Karthik                # [focus taken by a "saved" notice a moment after each answer; its Undo restores]
+  hf_last: Raman
+  hf_source: LinkedIn              # [list reshuffles on every open] [only rows in view are drawn] [search runs on Enter] [typed text cleared on leave]
+  hf_code: India (+91)             # [list reshuffles on every open]
+  hf_phone: {digits: "9000011122"} # [checked only at the next step's save] [save fails whole; Back drops unsaved rows]
+  hf_email: karthik.raman@example.com   # [label and box in a shadow root]
+  hf_pin: "600097"                 # [two shadow roots deep]
+  hf_country: India                # [select in a shadow root]
+  hf_privacy: true                 # [role=checkbox in a shadow root]
+  hf_work:                         # [same labels in every row] [section drawn anew after each answer] [split month/year under a drawn layer]
+    entries:                       # [keys into a filled part dropped] [a value written without keys replayed from month]
+      - {title: Software Developer Intern, company: Halcyon Byteworks, start: "01/2026", end: "07/2026", current: false}
+      - {title: Cyber-Security Intern, company: Riverbend Labs, start: "06/2025", end: "08/2025", current: false}
+      - {title: ML Intern, company: Bluefin Analytics, start: "06/2024", end: "08/2024", current: false}
+      - {title: Cloud Computing Intern, company: Kaveri Finance Services, start: "08/2024", end: "08/2024", current: false}
+  hf_edu:
+    entries:
+      - {school: {contains: Coromandel Institute}, degree: "Bachelor's degree", field: {contains: Computer Science}, start: "2022", end: "2026"}
+  hf_location: Hyderabad           # [choice only in a drawn picture] [the centre of the picture is a wrong city]
+  hf_before: "No"                  # [question only in a picture; the radios are labelled "Answer"]
+  hf_office: "Yes"                 # [question only in a picture; answers differ, so one blind guess fails one]
+  hf_ctc: {number: 5}              # [required shown only by a red border; the error doesn't name it]
+  hf_declare: true                 # [session warning covers the page now and then until dismissed]

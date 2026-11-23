@@ -70,3 +70,31 @@ button.primary { background: #b4442c; border-color: #b4442c; color: #fff; }
 .egrid th, .egrid td { border: 1px solid #d6dae2; padding: 4px 6px; text-align: left; }
 .tip { border: 0; background: none; padding: 0 4px; }
 .tooltip { background: #1d2330; color: #fff; padding: 4px 8px; border-radius: 4px; font-size: 13px; }
+
+/* pickform: chosen shown only by colour */
+.pf-chip { display: inline-block; border: 1px solid #999; padding: 4px 10px; margin: 2px; cursor: pointer; border-radius: 12px; }
+.pf-card { display: inline-block; border: 1px solid #999; padding: 16px; margin: 2px; cursor: pointer; border-radius: 4px; }
+.pf-chip.on, .pf-card.on { background: #246; color: #fff; }
+.pf-star { font-size: 22px; color: #bbb; cursor: pointer; }
+.pf-star.on { color: #e90; }
+.pf-pop { position: absolute; z-index: 5; background: #fff; border: 1px solid #888; max-height: 240px; overflow-y: auto; min-width: 260px; }
+.pf-pop [role=option] { padding: 4px 8px; cursor: pointer; }
+.pf-pop [role=option]:hover { background: #eef; }
+.pf-pill { display: inline-block; background: #def; padding: 2px 8px; border-radius: 8px; }
+button[aria-pressed=true] { background: #246; color: #fff; }
+/* split month/year parts: the real box sits shrunk under the drawn part */
+.hf-date { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #888; padding: 4px 6px; }
+.hf-part { position: relative; display: inline-block; height: 22px; cursor: pointer; }
+.hf-shown { font: 15px monospace; line-height: 22px; }
+.hf-real { position: absolute; left: 0; top: 0; width: 1px; transform: scale(0.01); z-index: -1000; color: rgba(255,255,255,.01); border: 0; background: transparent; }
+.hf-part:focus-within .hf-shown { background: #cfe0ff; }
+.bad .hf-date { border-color: #b4442c; }
+.hf-pill { display: inline-block; background: #e6ecf7; border-radius: 12px; padding: 2px 8px; margin: 2px 0; }
+.hf-block { border-left: 3px solid #dde; padding-left: 10px; margin: 10px 0; }
+.hf-cover { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 50; display: flex; align-items: center; justify-content: center; }
+.hf-dialog { background: #fff; padding: 20px; max-width: 420px; border-radius: 6px; }
+.hf-toast { position: fixed; bottom: 16px; right: 16px; background: #222; color: #fff; padding: 8px 12px; border-radius: 4px; z-index: 40; }
+.hf-toast button { margin-left: 8px; }
+/* required shown only by colour */
+.hf-must input { border: 2px solid #d33; }
+.hf-must-on input { box-shadow: 0 0 0 3px rgba(221,51,51,.35); }

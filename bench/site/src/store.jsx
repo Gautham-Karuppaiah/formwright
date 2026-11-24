@@ -11,6 +11,19 @@ import React, { createContext, useCallback, useContext, useEffect, useLayoutEffe
 export const Q = new URLSearchParams(location.search);
 export const REDRAW = Q.get("redraw") === "1";
 export const SLOW = Q.get("slow") === "1";
+
+// What a real site keeps on its server or in a cookie (answers, account, sign-in, how far you got) survives leaving
+// the page and coming back, as it does there: saved per run in localStorage. "Clear form" forgets it.
+const SAVE_KEY = `fw-saved:${Q.get("run") || "manual"}`;
+const saved = (() => { try { return JSON.parse(localStorage.getItem(SAVE_KEY)) || null; } catch { return null; } })();
+let forgotten = false;
+let current = null;                          // { fields, meta } of the mounted form
+function save() {
+  if (forgotten || !current) return;
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ ...current, kept: [...kept] })); } catch { /* never break the page */ }
+}
+export function forget() { forgotten = true; try { localStorage.removeItem(SAVE_KEY); } catch { /* as above */ } }
+addEventListener("pagehide", save);
 export const delay = (ms) => new Promise((r) => setTimeout(r, SLOW ? ms * 3 : ms));
 
 const Ctx = createContext(null);
@@ -53,16 +66,18 @@ function harvestLabels() {
 }
 
 export function Store({ scenario, initial, children }) {
-  const [fields, setFields] = useState(initial || {});
+  const [fields, setFields] = useState(saved?.fields || initial || {});
   const [gen, setGen] = useState(0);
-  const [meta, setMeta] = useState({ step: 1, submitted: false, errors: [] });
+  const [meta, setMeta] = useState(saved?.meta || { step: 1, submitted: false, errors: [] });
   const timer = useRef(null);
   const latest = useRef({ fields, meta });
   latest.current = { fields, meta };
+  current = latest.current;
 
   const post = useCallback(() => {
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
+      save();
       try { harvestLabels(); } catch { /* labels are a grading aid; never break the page */ }
       fetch(`/state?run=${encodeURIComponent(Q.get("run") || "manual")}`, {
         method: "POST",
@@ -133,7 +148,7 @@ export function validate(fields, required) {
 // Keyed by an explicit name (component.variable[.field key]) plus the copy's number among live copies of that name
 // in this redraw generation (Tabs, ShowMore... can appear several times). Not useId: in a client render React
 // numbers ids from a global counter, so a re-mounted widget got a new id and never found its state.
-const kept = new Map();
+const kept = new Map(saved?.kept || []);
 let liveGen = 0;                             // the redraw generation being shown
 const listeners = new Map();                 // id -> setters of the mounted copies
 const slots = new Map();                     // gen -> name -> Set of taken copy numbers
@@ -168,6 +183,7 @@ export function useKept(name, init) {
   const set = useCallback((x) => {
     const n = typeof x === "function" ? x(kept.get(id)) : x;
     kept.set(id, n);
+    save();
     for (const l of listeners.get(id) || []) l(n);
   }, [id]);
   return [v, set];

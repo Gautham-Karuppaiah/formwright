@@ -3,7 +3,7 @@
 // Row numbers in comments refer to COVERAGE.md.
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useKept, delay, useForm, validate } from "./store";
+import { forget, useKept, delay, useForm, validate } from "./store";
 import { Row, Text, NativeSelect, Check, File } from "./widgets";
 import { Actions, Shell, EntryForm } from "./scenarios";
 import { MONTHS } from "./data";
@@ -21,7 +21,7 @@ const nextMonday = () => {
 const PLACES = [["Chennai", "Tamil Nadu"], ["Chennai Free Trade Zone", "Tamil Nadu"], ["Chengalpattu", "Tamil Nadu"],
   ["Bengaluru", "Karnataka"], ["Chandigarh", "Chandigarh"], ["Coimbatore", "Tamil Nadu"], ["Mumbai", "Maharashtra"]];
 
-function GridCombo({ k, label, required }) {
+export function GridCombo({ k, label, required }) {
   const { fields, set, meta } = useForm();
   const [text, setText] = useKept(`GridCombo.text.${k}`, fields[k]?.label || "");
   const [rows, setRows] = useKept(`GridCombo.rows.${k}`, null);
@@ -78,7 +78,7 @@ function Modal({ label, onClose, children, alert }) {
 
 const DEGREES = ["High school", "Diploma", "Bachelor's degree", "Master's degree", "Doctorate"];
 
-function EducationDialog({ k }) {
+export function EducationDialog({ k }) {
   const { fields, set, meta } = useForm();
   const list = fields[k] || [];
   const [open, setOpen] = useKept(`EducationDialog.open.${k}`, false);
@@ -118,7 +118,7 @@ function EducationDialog({ k }) {
   );
 }
 
-function DateDialog({ k, label, required }) {
+export function DateDialog({ k, label, required }) {
   const { fields, set, meta } = useForm();
   const [open, setOpen] = useKept(`DateDialog.open.${k}`, false);
   const [view, setView] = useKept(`DateDialog.view.${k}`, () => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() }; });
@@ -155,7 +155,7 @@ function DateDialog({ k, label, required }) {
   );
 }
 
-function TipText({ k, label, required, tip, check }) {
+export function TipText({ k, label, required, tip, check }) {
   const { fields, set, redraw, meta } = useForm();
   const [show, setShow] = useKept(`TipText.show.${k}`, false);
   const [wrong, setWrong] = useKept(`TipText.wrong.${k}`, false);
@@ -194,7 +194,7 @@ export function Oracle() {
 // ====================================================================================== workday
 // B26 menu button, B33 spinbuttons (segmented date), B28 custom radio group, B34 switch, B39 tree, B23 grouped
 // multi-select listbox
-function ApplyMenu({ onPick }) {
+export function ApplyMenu({ onPick }) {
   const [open, setOpen] = useKept("ApplyMenu.open", false);
   const [i, setI] = useKept("ApplyMenu.i", 0);
   const items = ["Autofill with Resume", "Apply Manually", "Use My Last Application"];
@@ -221,7 +221,7 @@ function ApplyMenu({ onPick }) {
   );
 }
 
-function SpinDate({ k, label, required }) {
+export function SpinDate({ k, label, required }) {
   const { fields, set, meta } = useForm();
   const v = fields[k] || {};
   const parts = [["Month", 1, 12, 2], ["Day", 1, 31, 2], ["Year", 1900, 2030, 4]];
@@ -254,7 +254,7 @@ function SpinDate({ k, label, required }) {
   );
 }
 
-function RoleRadios({ k, label, required, options }) {
+export function RoleRadios({ k, label, required, options }) {
   const { fields, set, meta } = useForm();
   const refs = useRef([]);
   const cur = options.indexOf(fields[k]);
@@ -279,7 +279,7 @@ function RoleRadios({ k, label, required, options }) {
   );
 }
 
-function Switch({ k, label }) {
+export function Switch({ k, label }) {
   const { fields, set } = useForm();
   return (
     <div className="row">
@@ -296,7 +296,7 @@ function Switch({ k, label }) {
 export const SOURCES = [["Job Board", ["LinkedIn", "Naukri", "Indeed"]], ["Company Website", null],
   ["Referral", ["Employee Referral", "Friend or Family"]], ["Social Media", ["Instagram", "X (Twitter)"]]];
 
-function TreePrompt({ k, label, required }) {
+export function TreePrompt({ k, label, required }) {
   const { fields, set, meta } = useForm();
   const [open, setOpen] = useKept(`TreePrompt.open.${k}`, false);
   const [exp, setExp] = useKept(`TreePrompt.exp.${k}`, {});
@@ -372,7 +372,7 @@ export function SearchPrompt({ k, label, required, tree }) {
       <span aria-hidden="true" className="hint">{cur ? "1 item selected" : "0 items selected"}</span>
       {open && createPortal(
         <div role="listbox" aria-label="Options" className="lbox"
-          style={{ position: "absolute", left: (r?.left || 0) + scrollX, top: (r?.bottom || 0) + scrollY, background: "#fff", zIndex: 10 }}
+          style={{ position: "absolute", left: (r?.left || 0) + scrollX, top: (r?.bottom || 0) + scrollY, background: "#fff", zIndex: 100 }}
           onMouseDown={(e) => e.preventDefault()}>
           {folder && <button type="button" onClick={() => { setFolder(null); setHi(-1); }}>‹ Back</button>}
           {shown.length ? shown.map(([n, kids], i) => (
@@ -397,7 +397,7 @@ export const SCHOOLS = ["Anna University", "Bharathiar University", "Chennai Ins
 const LANG_GROUPS = [["Indian languages", ["Bengali", "Hindi", "Kannada", "Malayalam", "Tamil", "Telugu"]],
   ["Other languages", ["Arabic", "English", "French", "German", "Japanese", "Spanish"]]];
 
-function GroupedListbox({ k, label, required }) {
+export function GroupedListbox({ k, label, required }) {
   const { fields, set, meta } = useForm();
   const cur = fields[k] || [];
   const toggle = (o) => set(k, cur.includes(o) ? cur.filter((x) => x !== o) : [...cur, o]);
@@ -457,7 +457,7 @@ function Shadow({ children, tag = "ui5-field" }) {
     root && createPortal(<><style>{"label{display:block;font-weight:500}input,select{padding:6px;font:inherit}"}</style>{children}</>, root));
 }
 
-function ShadowText({ k, label, nested }) {
+export function ShadowText({ k, label, nested }) {
   const { fields, set, redraw } = useForm();
   const box = (
     <>
@@ -468,7 +468,7 @@ function ShadowText({ k, label, nested }) {
   return <Shadow>{nested ? <Shadow tag="ui5-input">{box}</Shadow> : box}</Shadow>;
 }
 
-function ShadowSelect({ k, label, options }) {
+export function ShadowSelect({ k, label, options }) {
   const { fields, set } = useForm();
   return (
     <Shadow>
@@ -480,7 +480,7 @@ function ShadowSelect({ k, label, options }) {
   );
 }
 
-function ShadowCheck({ k, label }) {
+export function ShadowCheck({ k, label }) {
   const { fields, set } = useForm();
   return (
     <Shadow tag="ui5-checkbox">
@@ -539,7 +539,7 @@ export function IcimsInner() {
 // ====================================================================================== sections
 // E10 cookie banner over the form, D8 div "Next" with no role, B1 accordion, B36 tabs, B17 disclosure,
 // D7 loads when scrolled to, D9 unlabelled box
-function Cookie() {
+export function Cookie() {
   const [gone, setGone] = useKept("Cookie.gone", false);
   if (gone) return null;
   return (
@@ -553,7 +553,7 @@ function Cookie() {
   );
 }
 
-function Accordion({ id, title, children, open: start }) {
+export function Accordion({ id, title, children, open: start }) {
   const [open, setOpen] = useKept(`Accordion.open.${id}`, !!start);
   return (
     <div className="acc">
@@ -564,7 +564,7 @@ function Accordion({ id, title, children, open: start }) {
   );
 }
 
-function Tabs({ tabs }) {
+export function Tabs({ tabs }) {
   const [cur, setCur] = useKept("Tabs.cur", 0);
   return (
     <div>
@@ -579,7 +579,7 @@ function Tabs({ tabs }) {
   );
 }
 
-function ShowMore({ children }) {
+export function ShowMore({ children }) {
   const [open, setOpen] = useKept("ShowMore.open", false);
   return (
     <div>
@@ -590,7 +590,7 @@ function ShowMore({ children }) {
   );
 }
 
-function LazyBlock({ children }) {
+export function LazyBlock({ children }) {
   const ref = useRef(null);
   const [state, setState] = useKept("LazyBlock.state", "wait");
   useEffect(() => {
@@ -603,7 +603,7 @@ function LazyBlock({ children }) {
   return <div ref={ref} style={{ minHeight: 40 }}>{state === "done" ? children : state === "loading" ? "Loading more questions…" : ""}</div>;
 }
 
-function BareText({ k, text }) {
+export function BareText({ k, text }) {
   const { fields, set, redraw } = useForm();
   return (
     <div className="row">
@@ -654,7 +654,7 @@ export function Sections() {
 }
 
 // ====================================================================================== html (A rows)
-function Input({ k, label, type, required, defaultValue, ...rest }) {
+export function Input({ k, label, type, required, defaultValue, ...rest }) {
   const { fields, set, redraw, meta } = useForm();
   const [bad, setBad] = useKept(`Input.bad.${k}`, null);
   return (
@@ -667,7 +667,7 @@ function Input({ k, label, type, required, defaultValue, ...rest }) {
   );
 }
 
-function MultiFile({ k, label, required }) {
+export function MultiFile({ k, label, required }) {
   const { fields, set, meta } = useForm();
   const ref = useRef(null);
   const add = (files) => set(k, [...(fields[k] || []), ...Array.from(files).map((f) => f.name)]);
@@ -682,7 +682,7 @@ function MultiFile({ k, label, required }) {
   );
 }
 
-function NativeMulti({ k, label, required, options, groups }) {
+export function NativeMulti({ k, label, required, options, groups }) {
   const { fields, set, meta } = useForm();
   const multi = !groups;
   const val = fields[k] ?? (multi ? [] : "");
@@ -698,7 +698,7 @@ function NativeMulti({ k, label, required, options, groups }) {
   );
 }
 
-function Counted({ k, label, max, required }) {
+export function Counted({ k, label, max, required }) {
   const { fields, set, redraw, meta } = useForm();
   const v = fields[k] ?? "";
   return (
@@ -710,7 +710,7 @@ function Counted({ k, label, max, required }) {
   );
 }
 
-function Editable({ k, label, required }) {
+export function Editable({ k, label, required }) {
   const { fields, set, meta } = useForm();
   const ref = useRef(null);
   useEffect(() => { if (ref.current && ref.current.innerText !== (fields[k] || "")) ref.current.innerText = fields[k] || ""; }, []);
@@ -722,7 +722,7 @@ function Editable({ k, label, required }) {
   );
 }
 
-function SearchPick({ k, label, required, options }) {
+export function SearchPick({ k, label, required, options }) {
   const { fields, set, meta } = useForm();
   const [q, setQ] = useKept(`SearchPick.q.${k}`, "");
   const shown = q.length < 2 ? [] : options.filter((o) => o.toLowerCase().includes(q.toLowerCase()));
@@ -737,8 +737,8 @@ function SearchPick({ k, label, required, options }) {
   );
 }
 
-const NATIONALITIES = ["American", "British", "Chinese", "Indian", "Indonesian", "Japanese", "Singaporean"];
-const UNIS = ["Anna University", "Coromandel Institute of Technology, Chennai Campus", "Coromandel Institute of Technology, Hyderabad Campus", "Coromandel Institute of Technology, Pune Campus", "IIT Madras", "VIT Vellore"];
+export const NATIONALITIES = ["American", "British", "Chinese", "Indian", "Indonesian", "Japanese", "Singaporean"];
+export const UNIS = ["Anna University", "Coromandel Institute of Technology, Chennai Campus", "Coromandel Institute of Technology, Hyderabad Campus", "Coromandel Institute of Technology, Pune Campus", "IIT Madras", "VIT Vellore"];
 
 export function Html() {
   const req = ["h_portfolio", "h_university", "h_dob", "h_grad", "h_week", "h_slot", "h_test", "h_years", "h_files",
@@ -764,14 +764,14 @@ export function Html() {
       <Input k="h_slot" label="Interview slot (only 10:00 AM is available)" type="time" required />
       <Input k="h_test" label="Online test (only 1 December 2026 at 10:00 AM is open)" type="datetime-local" required />
       <MultiFile k="h_files" label="Resume and certificates" required />
-      <div className="actions"><button type="reset" onClick={() => location.reload()}>Clear form</button></div>
+      <div className="actions"><button type="reset" onClick={() => { forget(); location.reload(); }}>Clear form</button></div>
       <Actions required={req} last />
     </Shell>
   );
 }
 
 // ====================================================================================== widgets2 (B rows)
-function ListboxOne({ k, label, required, options }) {
+export function ListboxOne({ k, label, required, options }) {
   const { fields, set, meta } = useForm();
   return (
     <div className={`row${meta.errors.includes(k) ? " bad" : ""}`}>
@@ -815,7 +815,7 @@ function Rank({ k, label, start }) {
   );
 }
 
-function Rating({ k, label, required }) {
+export function Rating({ k, label, required }) {
   const { fields, set, meta } = useForm();
   return (
     <div className={`row${meta.errors.includes(k) ? " bad" : ""}`}>
@@ -833,7 +833,7 @@ function Rating({ k, label, required }) {
   );
 }
 
-function Slider({ k, label, min, max, start, thumbs }) {
+export function Slider({ k, label, min, max, start, thumbs }) {
   const { fields, set } = useForm();
   const v = fields[k] ?? start;
   const vals = thumbs ? v : [v];
@@ -865,7 +865,7 @@ function Slider({ k, label, min, max, start, thumbs }) {
   );
 }
 
-function MixedChecks({ k, label, items }) {
+export function MixedChecks({ k, label, items }) {
   const { fields, set } = useForm();
   const v = fields[k] || {};
   const n = items.filter((i) => v[i]).length;
@@ -885,7 +885,7 @@ function MixedChecks({ k, label, items }) {
   );
 }
 
-function InlineCombo({ k, label, required, options, filter }) {
+export function InlineCombo({ k, label, required, options, filter }) {
   const { fields, set, meta } = useForm();
   const [text, setText] = useKept(`InlineCombo.text.${k}`, fields[k] || "");
   const [open, setOpen] = useKept(`InlineCombo.open.${k}`, false);
@@ -918,7 +918,7 @@ function InlineCombo({ k, label, required, options, filter }) {
   );
 }
 
-function Toggle({ k, label }) {
+export function Toggle({ k, label }) {
   const { fields, set } = useForm();
   return (
     <div className="row"><button type="button" id={k} aria-pressed={!!fields[k]} className={fields[k] ? "tab on" : "tab"}
@@ -1019,7 +1019,7 @@ export function Widgets2() {
 }
 
 // ====================================================================================== groups (C7)
-function AddressGroup({ p, legend }) {
+export function AddressGroup({ p, legend }) {
   return (
     <fieldset className="row" aria-label={legend}>
       <legend>{legend}</legend>

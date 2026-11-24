@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- A box whose error was shown by an earlier Next press and stays until the next press, whatever is typed. -->
+<html><head><meta charset="utf-8"><title>stale error</title></head><body>
+<label for="ctc">Current CTC (LPA)*</label>
+<input id="ctc" aria-invalid="true" aria-describedby="ctc-err" value="0"
+  oninput="document.documentElement.dataset.truth = JSON.stringify({ctc: this.value})">
+<div id="ctc-err" class="err" role="alert">Enter your current CTC.</div>
+<button type="button" onclick="const ok = !/^0*$/.test(ctc.value.trim()); ctc.setAttribute('aria-invalid', String(!ok));
+  document.getElementById('ctc-err').textContent = ok ? '' : 'Enter your current CTC.';">Next</button>
+<script>document.documentElement.dataset.truth = JSON.stringify({ctc: "0"});</script>
+</body></html>

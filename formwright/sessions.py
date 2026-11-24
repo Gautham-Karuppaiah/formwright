@@ -1,0 +1,112 @@
+"""Run fresh model sessions against one caller-owned browser and one spending allowance."""
+import contextlib
+import json
+from pathlib import Path
+import time
+
+from . import handoff
+
+UI_ONLY_FEATURES = ("Translate", "LensOverlay", "GlobalMediaControls", "DialMediaRouteProvider", "OptimizationHints",
+                    "NetworkTimeServiceQuerying", "AimEnabled")
+
+
+def run(text, model, directory, timeout, budget, tokens, build, drive, route=None, control=None, max_sessions=8,
+        budget_remaining=None, session_policy=None, send_back=None):
+    """build(prompt, model, remaining, settings, hook_env) -> command, environment.
+
+    drive(command, model, remaining_seconds, environment, stream_name) -> result dict.
+    route(result, model) -> (next_model or None, stop_reason). Only the caller owns the browser's lifetime.
+    send_back(result, times_sent_back) -> a message, or "": a session that stopped short is sent back into the same
+    browser with that message (a stop is meant for what the tools can't do, not for what was not yet tried).
+    """
+    directory = Path(directory)
+    start, streams, models, segments = time.monotonic(), [], [], []
+    total = dict.fromkeys(("usd", "turns", "tokens_in", "cache_read", "tokens_out"), 0)
+    result, stop, unpriced, sent_back, message = {}, "", 0, 0, ""
+    for number in range(1, max_sessions + 1):
+        remaining, seconds = budget - total["usd"], timeout - (time.monotonic() - start)
+        if budget_remaining:
+            remaining = min(remaining, budget_remaining())
+        if remaining <= .001 or seconds <= 0:
+            stop = "application allowance exhausted" if remaining <= .001 else "application time limit reached"
+            break
+        if session_policy:
+            model, stop = session_policy(number, max_sessions, model)
+            if stop:
+                break
+        name = "plain.jsonl" if number == 1 else f"plain-{number}.jsonl"
+        stream = directory / name
+        segments.append({"stream": name, "model": model, "remaining_usd": remaining})
+        (directory / "sessions.json").write_text(json.dumps({"segments": segments}, indent=2), encoding="utf-8")
+        settings, hook_env = handoff.hook_settings(stream, tokens, control=control)
+        extra = ""
+        if streams:
+            log = directory / f"earlier-sessions-{number - 1}.log"
+            log.write_text(handoff.log_text(streams), encoding="utf-8")
+            extra = handoff.note(streams, log)
+            (directory / f"handoff-{number}.txt").write_text(extra, encoding="utf-8")
+        command, env = build(text + extra + message, model, remaining, settings, hook_env)
+        message = ""
+        result = drive(command, model, seconds, env, name)
+        streams.append(stream)
+        models.append(model)
+        if result.get("usd") is None:
+            unpriced += 1
+        for key in total:
+            total[key] += result.get(key) or 0
+        next_model, reason = route(result, model) if route else (None, "")
+        if unpriced and result.get("state") != "submitted":
+            stop = "session ended without final usage; further automated spending stopped"
+            break
+        if next_model:
+            model = next_model
+            continue
+        if reason:
+            stop = reason
+            break
+        if result.get("state") in ("submitted", "skipped", "dry_done", "filled"):
+            break
+        message = send_back(result, sent_back) if send_back else ""
+        if message:
+            sent_back += 1
+            message = "\n\n" + message
+            continue
+        if result.get("state") is None and handoff.last_request_tokens(stream) >= tokens:
+            continue
+        break
+    else:
+        stop = "session limit reached"
+    if stop:
+        result.update(state="needs_user", note=stop + (": " + result.get("note", "") if result.get("note") else ""),
+                      recovery_stop=stop)
+    result.update(total, sessions=len(streams), models=models, sent_back=sent_back, seconds=round(time.monotonic() - start),
+                  unpriced_segments=unpriced, streams=[str(s) for s in streams])
+    return result
+
+
+@contextlib.contextmanager
+def browser(directory, profile=None, headless=False, args=(), config=None):
+    """A Patchright-owned persistent context that survives all model/MCP subprocesses."""
+    from patchright.sync_api import sync_playwright
+    directory = Path(directory)
+    profile = Path(profile) if profile else directory / "chrome-profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    port_file = profile / "DevToolsActivePort"
+    port_file.unlink(missing_ok=True)
+    with sync_playwright() as pw:
+        options = {"channel": "chrome", "headless": headless, "no_viewport": True,
+                   "chromium_sandbox": True, **(config or {})}
+        # pages see the web platform of a normal Chrome: Playwright's own --disable-features also turns off features a
+        # page can test for (third-party storage partitioning, HTTPS upgrades, paint holding); a later copy of the
+        # switch replaces it and keeps off only browser-UI features no page can observe
+        context = pw.chromium.launch_persistent_context(str(profile),
+                    args=[*args, f"--disable-features={','.join(UI_ONLY_FEATURES)}",
+                          "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"], **options)
+        try:
+            if not port_file.exists():
+                raise RuntimeError("Browser did not publish its local debugging endpoint")
+            endpoint = f"http://127.0.0.1:{int(port_file.read_text().splitlines()[0])}"
+            yield endpoint, context
+        finally:
+            with contextlib.suppress(Exception):
+                context.close()

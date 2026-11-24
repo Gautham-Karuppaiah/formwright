@@ -17,6 +17,21 @@ function tabTool(tool) {
 }
 
 const { fillTool } = require('./fill');
+const { refreshSecrets } = require('./secrets');
+const { checkSession } = require('./session_guard');
+const progress = require('./progress');
+// FORMWRIGHT_REACH=0 leaves out the outside-the-page check (reach.js), for tests that show what it stops
+const reach = process.env.FORMWRIGHT_REACH === '0' ? { run: (tool, context, fn) => fn() } : require('./reach');
+if (process.env.FORMWRIGHT_REACH !== '0')
+  reach.install(tools.Tab);
+// FORMWRIGHT_TREE_NOTES=1: the snapshot also carries the facts it has no slot for (notes.js)
+if (process.env.FORMWRIGHT_TREE_NOTES === '1')
+  require('./notes').install(tools.Tab);
+// a ref whose element the page has since redrawn: the one element with its role and name (refind.js);
+// FORMWRIGHT_REFIND=0 leaves it out, for tests that show what it fixes
+const refind = require('./refind');
+if (process.env.FORMWRIGHT_REFIND !== '0')
+  refind.install(tools.Tab);
 
 const formwrightTools = {
   formwright_fill: fillTool(z, tabTool),
@@ -50,10 +65,27 @@ for (const name of (process.env.FORMWRIGHT_MCP_TOOLS || '').split(',').filter(Bo
 // path that skips secret redaction: blank the secrets, as written and as HTML shows them, before it gets there.
 for (const tool of tools.browserTools) {
   const handle = tool.handle;
-  tool.handle = async (context, ...rest) => {
+  tool.handle = async (context, params, response) => {
+    let observation, controller, failed = false, observationMs = 0;
     try {
-      return await handle(context, ...rest);
+      checkSession(process.env.FORMWRIGHT_SESSION_CONTROL, tool.schema.type, process.env.FORMWRIGHT_SESSION_GENERATION);
+      refreshSecrets(context, process.env.FORMWRIGHT_SECRETS_FILE);
+      if (process.env.FORMWRIGHT_PROGRESS_FILE) {
+        controller = JSON.parse(require('node:fs').readFileSync(process.env.FORMWRIGHT_SESSION_CONTROL, 'utf8'));
+        if (controller.stall_mode !== 'off') {
+          const start = performance.now();
+          observation = await progress.observe(context, params, controller.stall_salt);
+          observationMs += performance.now() - start;
+        }
+      }
+      try {
+        return await reach.run(tool, context, () => handle(context, params, response));
+      } finally {
+        for (const note of refind.take(context.currentTab?.()))
+          response.addTextResult(note);
+      }
     } catch (e) {
+      failed = true;
       const secrets = Object.entries(context.config?.secrets ?? {}).filter(([, v]) => v);
       if (!secrets.length)
         throw e;
@@ -65,6 +97,19 @@ for (const tool of tools.browserTools) {
       const err = new Error(text);
       err.name = e?.name || 'Error';
       throw err;
+    } finally {
+      if (controller?.stall_mode !== 'off' && controller?.stall_salt) {
+        const start = performance.now();
+        const after = await progress.observe(context, {}, controller.stall_salt);
+        observationMs += performance.now() - start;
+        progress.record(process.env.FORMWRIGHT_PROGRESS_FILE, {
+          tool: tool.schema.name, generation: controller.generation,
+          mutation: !['readOnly', 'assertion'].includes(tool.schema.type) && tool.schema.name !== 'browser_wait_for',
+          before: observation, after, error: failed || !!response._errors?.length,
+          observation_ms: Math.round(observationMs * 100) / 100,
+          outcomes: (response.formwrightOutcomes || []).map((status, i) => ({ key: observation?.targets[i], status })),
+        });
+      }
     }
   };
 }
@@ -80,5 +125,16 @@ if (process.env.FORMWRIGHT_TRACE === '1') {
     };
   }
 }
+const human = require('./human');
+if (human.on)
+  for (const tool of tools.browserTools) {
+    const handle = tool.handle;
+    tool.handle = async (context, params, response) => {
+      const tab = await context.ensureTab();
+      refreshSecrets(context, process.env.FORMWRIGHT_SECRETS_FILE);
+      await human.install(tab.page, context.config?.secrets);
+      return handle(context, params, response);
+    };
+  }
 libCli.decorateProgram(program);
 program.parse(['node', 'cli', 'mcp', ...process.argv.slice(3)]);

@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Redraw</title></head>
+<body>
+<h1>Contact</h1>
+<div id="form"></div>
+<button id="redraw">Redraw the form</button>
+<button id="drop">Remove the save button</button>
+<section id="steps"></section>
+<script>
+// Every redraw replaces the form's elements with new copies that look the same, as a framework re-render does.
+const truth = { name: '', saved: 0, deleted: 0 };
+const record = () => document.documentElement.dataset.truth = JSON.stringify(truth);
+let withSave = true;
+function draw() {
+  const f = document.getElementById('form');
+  f.innerHTML = `<label>First name <input id="name"></label>
+    ${withSave ? '<button id="save">Save</button>' : ''}
+    <ul><li>Row one <button class="del">Delete</button></li><li>Row two <button class="del">Delete</button></li></ul>`;
+  const n = f.querySelector('#name');
+  n.value = truth.name;
+  n.addEventListener('input', () => { truth.name = n.value; record(); });
+  f.querySelector('#save')?.addEventListener('click', () => { truth.saved++; record(); });
+  f.querySelectorAll('.del').forEach(b => b.addEventListener('click', () => { truth.deleted++; record(); }));
+}
+document.getElementById('redraw').onclick = draw;
+document.getElementById('drop').onclick = () => { withSave = false; draw(); };
+// A two-step form: each step has its own heading and its own "Next" button.
+truth.step = 1;
+function step() {
+  const s = document.getElementById('steps');
+  s.innerHTML = `<h2>Step ${truth.step}</h2><button id="next">Next</button>`;
+  s.querySelector('#next').addEventListener('click', () => { truth.step++; record(); step(); });
+}
+step();
+draw(); record();
+</script>
+</body></html>

@@ -35,14 +35,18 @@ BENCH = ROOT / "bench"
 SITE = BENCH / "site"
 DIST = SITE / "dist"
 RUNS = BENCH / "runs"
-SCENARIOS = ["basics", "widgets", "address", "experience", "languages", "wizard", "oracle", "workday", "sap", "icims",
-             "sections", "html", "widgets2", "groups", "asks", "refuse", "applied", "hidden",
-             "dropzone", "longform", "trapform"]
-EXTRA = ["bigform"]       # run only when named: long and costly, for measuring long runs rather than every bench
+# the mixed applications (every trait on one of them) and the long one (splits past 80k)
+MIXED = ["pickform", "entryform", "accountform", "flowform", "hardform", "bigform"]
+# traits that cannot share an application: answers that test the fill tool's own reports, and a page that ends the run
+SINGLE = ["trapform", "applied"]
+SCENARIOS = MIXED + SINGLE
+# run only when named: every trait on these is also on a form above
+EXTRA = ["basics", "widgets", "address", "wizard", "oracle", "workday", "sap", "icims", "sections", "html", "widgets2",
+         "groups", "asks", "hidden", "longform", "modal", "experience", "languages", "refuse", "dropzone"]
 CASE_TIMEOUT = 15 * 60
 
 
-SLOW_FIRST = {"bigform", "longform", "widgets2", "trapform"}
+SLOW_FIRST = {"bigform", "hardform", "entryform", "pickform", "trapform", "flowform"}
 
 
 def jobstatus():
@@ -139,6 +143,38 @@ class Server:
 
 # ---------------- grading ----------------
 
+def traits(scenario):
+    """{field: [trait, ...]} from the [bracketed] notes in expected.yaml: a note on a field's line or on the lines under
+    it names a trait that answer carries. A field with no note is a trait of its own."""
+    out, cur, inside = {}, None, False
+    for line in (BENCH / "expected.yaml").read_text(encoding="utf-8").splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            inside, cur = line.split(":", 1)[0] == scenario, None
+            continue
+        if not inside:
+            continue
+        m = re.match(r"  (\w+):", line)
+        if m:
+            cur = m.group(1)
+            out.setdefault(cur, [])
+        if cur and "#" in line:
+            out[cur] += re.findall(r"\[([^\]]+)\]", line.split("#", 1)[1])
+    return {k: v or [k] for k, v in out.items() if not k.startswith("_")}
+
+
+def trait_score(results):
+    """(passed, total, failed traits) over every graded answer of the run: a trait passes when every answer carrying it
+    is right, on whichever forms carry it."""
+    ok = {}
+    for r in results:
+        tags = traits(r["case"].split("-")[0])
+        for f in r["fields"]:
+            for t in tags.get(f["field"], []):
+                ok[t] = ok.get(t, True) and f["ok"]
+    bad = sorted(t for t, v in ok.items() if not v)
+    return len(ok) - len(bad), len(ok), bad
+
+
 def _empty(v):
     return v in (None, "", False, [], {}) or (isinstance(v, dict) and not any(v.values()))
 
@@ -209,13 +245,16 @@ def check(rule, v):
     if kind == "entries":
         got = list(v or [])
         missing = []
+        def fits(g, k, x):
+            return ((g.get(k) is x) if isinstance(x, bool) else check(x, g.get(k))[0] if isinstance(x, dict) else
+                    (_has(g.get(k, ""), x) if k in ("title", "company") else str(g.get(k, "")) == str(x)))
         for e in want:
-            hit = next((g for g in got if all(
-                (g.get(k) is x) if isinstance(x, bool) else check(x, g.get(k))[0] if isinstance(x, dict) else
-                (_has(g.get(k, ""), x) if k in ("title", "company") else str(g.get(k, "")) == str(x))
-                for k, x in e.items())), None)
+            hit = next((g for g in got if all(fits(g, k, x) for k, x in e.items())), None)
             if hit is None:
-                missing.append(e.get("title") or next(iter(e.values())))
+                # the closest entry's wrong parts, so the message names what is wrong, not the entry's first key
+                near = max(got, key=lambda g: sum(fits(g, k, x) for k, x in e.items()), default=None)
+                wrong = {k: x for k, x in e.items() if near is None or not fits(near, k, x)}
+                missing.append(wrong if near is not None and len(wrong) < len(e) else e.get("title") or next(iter(e.values())))
             else:
                 got.remove(hit)
         extra = [g.get("title") or g.get(next(iter(want[0]), "")) or "(blank)" for g in got] if want else []
@@ -297,7 +336,8 @@ def run_case(srv, out, scenario, redraw, slow, model, submit=False):
     res = {"case": name, "url": url, "rc": job["rc"], "seconds": round(time.time() - t0), "state": job.get("state"),
            "note": (job.get("note") or "")[:600], "cost_usd": job.get("usd") or 0,
            "fields": [{"field": k, "ok": ok, "want": w, "got": g} for k, ok, w, g in rows], "page_state": state,
-           "submit": submit, "turns": job.get("turns"),
+           "submit": submit, "turns": job.get("turns"), "why": job.get("why"), "sessions": job.get("sessions"),
+           "sent_back": job.get("sent_back") or 0,
            "arm": {"server": job.get("server"), "tools": job.get("tools"), "tokens_in": job.get("tokens_in"),
                    "cache_read": job.get("cache_read"), "tokens_out": job.get("tokens_out")}}
     res["run"] = whole_run(scenario, res)
@@ -315,6 +355,10 @@ def main(args):
     if bad:
         print(f"unknown form {bad}; have {SCENARIOS}", file=sys.stderr)
         return 2
+    # the live settings: a run moves to a fresh session once its context passes 80k tokens (FORMWRIGHT_PLAIN_SPLIT_K=0: never)
+    from . import plain
+    if os.environ.get("FORMWRIGHT_PLAIN_SPLIT_K") is None:
+        plain.SPLIT_TOKENS = 80000
     build()
     stamp = time.strftime("%m%d-%H%M%S")
     RUNS.mkdir(parents=True, exist_ok=True)
@@ -366,11 +410,14 @@ def main(args):
     finally:
         srv.close()
     (out / "summary.json").write_text(json.dumps(
-        [{k: r[k] for k in ("case", "state", "seconds", "cost_usd", "turns")}
+        [{k: r.get(k) for k in ("case", "state", "why", "seconds", "cost_usd", "turns", "sent_back")}
          | {"right": sum(f["ok"] for f in r["fields"]), "of": len(r["fields"]), "passed": passed(r)} | r["run"]
          for r in results], indent=1))
     npass = sum(passed(r) for r in results)
     cost = sum(r["cost_usd"] for r in results)
-    status(f"done: {npass}/{len(results)} passed, ${cost:.2f}")
-    print(f"done: {npass}/{len(results)} passed, ${cost:.2f}; results in {out}", flush=True)
+    tp, tn, tbad = trait_score(results)
+    if tbad:
+        print("traits failed:\n" + "\n".join(f"    ✗ {t}" for t in tbad), flush=True)
+    status(f"done: {tp}/{tn} traits, {npass}/{len(results)} forms passed, ${cost:.2f}")
+    print(f"done: {tp}/{tn} traits, {npass}/{len(results)} forms passed, ${cost:.2f}; results in {out}", flush=True)
     return 0

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Accessibility tree gaps</title>
+<style>section{margin:12px 0;padding:6px;border:1px solid #ccc} .slider{width:200px;height:20px;background:#ddd}
+.zcard-acts{visibility:hidden} .zcard:hover .zcard-acts, .zcard:focus-within .zcard-acts{visibility:visible}
+.zmenu{display:none}</style>
+</head><body>
+<h1>What the accessibility tree prints</h1>
+<p>Each section holds one fact a page can state through ARIA or HTML. The probe checks whether Playwright's
+snapshot of the field shows it. Every fact carries a token found nowhere else on the page.</p>
+
+<!-- values and limits -->
+<section id="slider-value"><span id="l1">Weight</span>
+  <div role="slider" tabindex="0" class="slider" aria-labelledby="l1" aria-valuenow="37" aria-valuemin="11" aria-valuemax="88" aria-valuetext="37 kilos"></div></section>
+<section id="spin-value"><span id="l2">Start month</span>
+  <div style="display:inline-block;width:60px;height:20px;border:1px solid #999" role="spinbutton" tabindex="0" aria-labelledby="l2" aria-valuenow="7" aria-valuetext="Quintilis"></div></section>
+<section id="number-limits"><label>Years of experience <input type="number" min="3" max="91" step="0.25" value="5"></label></section>
+<section id="text-limits"><label>Code <input type="text" maxlength="17" pattern="[QZ]{4}" value="QZQZ"></label></section>
+<section id="file-chosen"><label>Résumé <input type="file" id="file"></label></section>
+<section id="richtext-direct"><div role="textbox" contenteditable="true" aria-label="Cover letter" aria-multiline="true">Zephyrtyped words</div></section>
+<section id="richtext-para"><div role="textbox" contenteditable="true" aria-label="Summary"><p>Zephyrpara words</p></div></section>
+
+<!-- what a control is or must have -->
+<section id="html-required"><label>City <input type="text" required></label></section>
+<section id="aria-required"><label>Town <input type="text" aria-required="true"></label></section>
+<section id="readonly"><label>Employee number <input type="text" readonly value="4471"></label></section>
+<section id="aria-readonly"><span id="l3">Grade</span><div style="display:inline-block;width:60px;height:20px;border:1px solid #999" role="textbox" aria-labelledby="l3" aria-readonly="true" tabindex="0"></div></section>
+<section id="haspopup"><button type="button" aria-haspopup="listbox">Country</button></section>
+<section id="autocomplete"><label>School <input type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"></label></section>
+<section id="multiselect"><div role="listbox" aria-label="Skills" aria-multiselectable="true">
+  <div role="option" aria-selected="false">SQL</div><div role="option" aria-selected="false">Go</div></div></section>
+<section id="aria-placeholder"><div style="display:inline-block;width:60px;height:20px;border:1px solid #999" role="textbox" aria-label="Notes" aria-placeholder="Quokkahint" tabindex="0"></div></section>
+
+<!-- states only shown when on -->
+<section id="pressed-off"><button type="button" aria-pressed="false">Relocate</button></section>
+<section id="plain-button"><button type="button">Relocate</button></section>
+<section id="expanded-off"><button type="button" aria-expanded="false">Relocate</button></section>
+<section id="busy"><div role="listbox" aria-label="Cities" aria-busy="true"><div role="option">Pune</div></div></section>
+<section id="activedescendant"><label>Degree <input type="text" role="combobox" aria-expanded="true" aria-controls="lb1" aria-activedescendant="o2"></label>
+  <div role="listbox" id="lb1"><div role="option" id="o1">Arts</div><div role="option" id="o2">Science</div></div></section>
+<section id="current"><nav><a href="#s1">Step one</a> <a href="#s2" aria-current="step">Step two</a></nav></section>
+<section id="sort"><table><tr><th aria-sort="ascending">Name</th><th>Age</th></tr><tr><td>A</td><td>1</td></tr></table></section>
+<section id="modal"><div role="dialog" aria-modal="true" aria-label="Confirm"><p>Sure?</p></div></section>
+<section id="orientation"><div style="display:inline-block;width:60px;height:20px;border:1px solid #999" role="slider" tabindex="0" aria-label="Volume" aria-orientation="vertical" aria-valuenow="2"></div></section>
+
+<!-- links between elements -->
+<section id="describedby"><label>Phone <input type="tel" aria-describedby="far-desc"></label></section>
+<section id="errormessage"><label>Email <input type="email" aria-invalid="true" aria-errormessage="far-err"></label></section>
+<section id="controls"><button type="button" aria-controls="far-panel">More</button></section>
+
+<!-- counts -->
+<section id="setsize"><div role="listbox" aria-label="Countries">
+  <div role="option" aria-posinset="41" aria-setsize="203">India</div><div role="option" aria-posinset="42" aria-setsize="203">Iran</div></div></section>
+<section id="rowcount"><div role="grid" aria-label="Jobs" aria-rowcount="977"><div role="row" aria-rowindex="5"><div role="gridcell">Dev</div></div></div></section>
+
+<!-- controls the stylesheet shows only on hover/focus of their card; a closed menu no hover opens -->
+<section id="hover-reveal"><div class="zcard" tabindex="0"><p>Quokkadegree card</p>
+  <div class="zcard-acts"><button type="button">Zedit</button><button type="button">Zdelete</button></div></div></section>
+<section id="offscreen"><div style="position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden"><label>Zwebsite <input type="text"></label></div>
+  <label>Zportfolio <input type="text"></label></section>
+<section id="never-shown"><div class="zmenu"><button type="button">Zhiddenmenu</button></div></section>
+
+<!-- the browser's own checks -->
+<section id="validity"><label>Postcode <input type="text" id="pc" required></label></section>
+
+<section id="validity-typed"><label>Work email <input type="email" value="Zorro-not-an-address"></label></section>
+
+<!-- controls: facts the tree is expected to print, to prove the probe can see a printed fact -->
+<section id="ctl-value"><label>First name <input type="text" value="Quillvalue"></label></section>
+<section id="ctl-pressed"><button type="button" aria-pressed="true">Remote</button></section>
+<section id="ctl-expanded"><button type="button" aria-expanded="true">Menu</button></section>
+<section id="ctl-invalid"><label>Age <input type="text" aria-invalid="true"></label></section>
+<section id="ctl-checked"><label><input type="checkbox" checked> Agree</label></section>
+<section id="optgroup"><label>Course <select><option>Select...</option><optgroup label="Electronics"><option>B.E.</option></optgroup>
+  <optgroup label="Computer Science"><option>B.E.</option></optgroup></select></label></section>
+<section id="ctl-select"><label>Title <select><option>Mr</option><option selected>Ms</option></select></label></section>
+
+<div style="margin-top:400px">
+  <p id="far-desc">Zebradesc include the country code</p>
+  <p id="far-err">Zebraerr enter a real address</p>
+  <div id="far-panel">Zebrapanel extra</div>
+</div>
+</body></html>

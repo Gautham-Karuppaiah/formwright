@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- An always-open list box whose option "Hyderabad" is shown under two headings, and "Other" twice with no heading. -->
+<html><head><meta charset="utf-8"><title>repeated options in a list box</title></head><body>
+<div id="office-lbl">Office city</div>
+<div role="listbox" aria-labelledby="office-lbl" id="office">
+  <div role="group" aria-label="Telangana">
+    <div role="option" aria-selected="false" data-v="Hyderabad, Telangana">Hyderabad</div>
+    <div role="option" aria-selected="false" data-v="Warangal, Telangana">Warangal</div>
+  </div>
+  <div role="group" aria-label="Sindh">
+    <div role="option" aria-selected="false" data-v="Hyderabad, Sindh">Hyderabad</div>
+    <div role="option" aria-selected="false" data-v="Karachi, Sindh">Karachi</div>
+  </div>
+</div>
+<div id="team-lbl">Team</div>
+<div role="listbox" aria-labelledby="team-lbl" id="team">
+  <div role="option" aria-selected="false" data-v="other-1">Other</div>
+  <div role="option" aria-selected="false" data-v="platform">Platform</div>
+  <div role="option" aria-selected="false" data-v="other-2">Other</div>
+</div>
+<script>
+const truth = { office: null, team: null };
+for (const box of document.querySelectorAll('[role=listbox]'))
+  for (const o of box.querySelectorAll('[role=option]'))
+    o.addEventListener('click', () => {
+      for (const x of box.querySelectorAll('[role=option]')) x.setAttribute('aria-selected', String(x === o));
+      truth[box.id] = o.dataset.v;
+      document.documentElement.dataset.truth = JSON.stringify(truth);
+    });
+document.documentElement.dataset.truth = JSON.stringify(truth);
+</script>
+</body></html>

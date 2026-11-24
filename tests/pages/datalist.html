@@ -1,0 +1,9 @@
+<!doctype html>
+<!-- A free-text box with suggestions (datalist): the browser draws the list outside the page, so no snapshot shows it. -->
+<html><head><meta charset="utf-8"><title>datalist</title></head><body>
+<label for="nat">Nationality*</label>
+<input id="nat" type="text" list="nats" required
+  oninput="document.documentElement.dataset.truth = JSON.stringify({nat: this.value})">
+<datalist id="nats"><option value="American"><option value="British"><option value="Indian"><option value="Japanese"></datalist>
+<script>document.documentElement.dataset.truth = JSON.stringify({nat: ""});</script>
+</body></html>

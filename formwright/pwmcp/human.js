@@ -1,0 +1,204 @@
+// Person-like input, on unless FORMWRIGHT_HUMAN_INPUT=0: clicks arrive along a curved mouse path at an off-centre
+// point, text is typed key by key at uneven speed with a real Shift for capitals and symbols. Patches the page's
+// click/fill/type so every tool (the fill tool and Playwright MCP's own) moves the same way.
+// Principles: the field deadline bounds every added wait; typing stops when its box is replaced or loses focus;
+// secrets go in whole so redaction holds; text longer than one sentence, or too long to type in the time left, goes
+// in whole, and says so.
+const { AsyncLocalStorage } = require('node:async_hooks');
+
+const scope = new AsyncLocalStorage();
+const states = new WeakMap();        // page -> { secrets, cursor, native mouse/keyboard calls }
+const patched = new WeakSet();
+const fills = new WeakMap();         // prototype -> its native fill
+const rand = (a, b) => a + Math.random() * (b - a);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const KEY_MS = 230;                  // average time one typed key takes on a heavy page, pauses and focus checks included
+
+const shifted = Object.fromEntries([...'~!@#$%^&*()_+{}|:"<>?'].map((c, i) => [c, [...'`1234567890-=[]\\;\',./'][i]]));
+const codes = Object.fromEntries([...'`-=[]\\;\',./'].map((c, i) => [c,
+  ['Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Comma', 'Period', 'Slash'][i]]));
+const code = c => /[a-z]/i.test(c) ? `Key${c.toUpperCase()}` : /[0-9]/.test(c) ? `Digit${c}` : codes[c];
+const needsShift = ch => shifted[ch] || /^[A-Z]$/.test(ch);
+
+function check() {
+  const s = scope.getStore();
+  if (s?.ctl?.stopped) throw new Error('stopped: out of time');
+  if (s?.end && Date.now() >= s.end) throw new Error('Timeout: action deadline exceeded');
+}
+async function pause(ms) { await sleep(ms); check(); }
+
+// One action gets the caller's timeout (or 3 s), never past an enclosing deadline.
+function operation(options, fn) {
+  const parent = scope.getStore() || {};
+  const timeout = options.timeout ?? 3000;
+  return scope.run({ ...parent, end: Math.min(parent.end ?? Infinity, timeout ? Date.now() + timeout : Infinity) }, fn);
+}
+// Native calls made inside an action get only the time it has left.
+function opts(options) {
+  check();
+  const end = scope.getStore()?.end;
+  return { ...options, ...(Number.isFinite(end) ? { timeout: Math.max(1, end - Date.now()) } : {}) };
+}
+
+async function guard(h) {
+  check();
+  const ok = await h.evaluate(e => {
+    let a = e.getRootNode().activeElement;
+    while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+    return { connected: e.isConnected, focused: e === a || e.contains(a) };
+  });
+  check();
+  if (!ok.connected) { const e = new Error('typing stopped: target was replaced'); e.code = 'TARGET_REPLACED'; throw e; }
+  if (!ok.focused) throw new Error('typing stopped: target lost focus or was replaced');
+}
+
+async function active(page) {
+  for (const f of [...page.frames()].reverse()) {
+    const h = await f.evaluateHandle(() => {
+      let a = document.activeElement;
+      while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+      return document.hasFocus() && a && a !== document.body && a !== document.documentElement && a.tagName !== 'IFRAME' ? a : null;
+    });
+    if (h.asElement()) return h.asElement();
+    await h.dispose();
+  }
+  throw new Error('No focused typing target');
+}
+
+async function type(page, text, h) {
+  const s = states.get(page);
+  for (const ch of text) {
+    await guard(h);
+    const base = shifted[ch] || (/^[A-Z]$/.test(ch) ? ch.toLowerCase() : null);
+    if (base) {
+      await s.down('Shift');
+      try { await pause(rand(25, 75)); await guard(h); await s.press(code(base), { delay: rand(45, 105) }); }
+      finally { await s.up('Shift'); }
+    } else await s.type(ch, { delay: rand(45, 105) });
+    await pause(rand(25, 130));
+  }
+  check();
+  if (!await h.evaluate(e => e.isConnected)) { const e = new Error('typing stopped: target was replaced'); e.code = 'TARGET_REPLACED'; throw e; }
+}
+
+async function move(page, x, y) {
+  const s = states.get(page), from = s.cursor, dx = x - from.x, dy = y - from.y, d = Math.hypot(dx, dy);
+  if (d < 1) return;
+  const n = 20, bend = Math.min(60, d * .15);
+  for (let i = 1; i <= n; i++) {
+    check();
+    const t = i / n, u = t * t * (3 - 2 * t);
+    await s.move(from.x + dx * u + Math.sin(Math.PI * u) * bend, from.y + dy * u);
+    await pause(12);
+  }
+  s.cursor = { x, y };
+}
+
+function patchTarget(proto, pageFor) {
+  if (patched.has(proto)) return;
+  const nativeFill = proto.fill;
+  fills.set(proto, nativeFill);
+  patched.add(proto);
+
+  for (const name of ['click', 'dblclick']) {
+    const original = proto[name];
+    proto[name] = async function (options = {}) {
+      const page = await pageFor(this);
+      if (!states.has(page) || options.trial || options.force) return original.call(this, options);
+      return operation(options, async () => {
+        await this.scrollIntoViewIfNeeded(opts(options));
+        const b = await this.boundingBox();
+        let chosen = options.position;
+        if (b) {
+          if (!chosen) {
+            // an off-centre point only when the element itself is there (a label may hold a link elsewhere)
+            const proposed = { x: b.width * rand(.22, .38), y: b.height * rand(.35, .65) };
+            const safe = await this.evaluate((e, p) => {
+              const r = e.getBoundingClientRect(), root = e.getRootNode();
+              return (root.elementFromPoint ? root : e.ownerDocument).elementFromPoint(r.x + p.x, r.y + p.y) === e;
+            }, proposed);
+            if (safe) chosen = proposed;
+          }
+          const p = chosen || { x: b.width / 2, y: b.height / 2 };
+          await move(page, b.x + p.x, b.y + p.y);
+        }
+        return original.call(this, opts({ ...options, ...(chosen ? { position: chosen } : {}) }));
+      });
+    };
+  }
+
+  for (const name of ['fill', 'type', 'pressSequentially']) {
+    const original = proto[name];
+    if (!original) continue;
+    proto[name] = async function (value, options = {}) {
+      const page = await pageFor(this);
+      if (!states.has(page)) return original.call(this, value, options);
+      return operation(options, async () => {
+        const h = this.elementHandle ? await this.elementHandle(opts(options)) : this;
+        const own = h !== this;
+        try {
+          const k = await h.evaluate(e => ({
+            password: e.tagName === 'INPUT' && e.type === 'password',
+            editable: (e.tagName === 'INPUT' && /^(text|email|password|search|tel|url)$/.test(e.type)) || e.tagName === 'TEXTAREA' || e.isContentEditable,
+            readonly: e.readOnly, disabled: e.disabled,
+          }));
+          if (!k.editable || k.readonly || k.disabled) return original.call(this, value, opts(options));
+          const text = String(value);
+          const secret = k.password || states.get(page).secrets.has(value);
+          const left = (scope.getStore()?.end ?? Infinity) - Date.now();
+          // a person pastes prepared text; a sentence end followed by more text, or a line break, is more than one
+          const paragraph = /[.!?]["')\]]*\s+\S/.test(text) || /\n/.test(text.trim());
+          const late = text.length * KEY_MS + [...text].filter(needsShift).length * 50 + 600 > left;
+          const tooLong = !secret && (paragraph || late);
+          await h.click(opts(options));
+          await guard(h);
+          if (secret || tooLong) {
+            const full = name === 'fill' ? value : (await h.evaluate(e => e.value ?? e.textContent ?? '')) + value;
+            if (tooLong) {
+              const ctl = scope.getStore()?.ctl;
+              if (ctl) (ctl.inputNotes ??= []).push(paragraph ? 'the text is longer than one sentence; put it in whole'
+                                                              : 'the text was too long to type in the time left; put it in whole');
+            }
+            return nativeFill.call(this, full, opts(options));
+          }
+          const s = states.get(page);
+          if (name === 'fill') { await s.press('ControlOrMeta+a'); await guard(h); await s.press('Backspace'); }
+          await type(page, text, h);
+        } finally { if (own) await h.dispose(); }
+      });
+    };
+  }
+}
+
+// Called before every tool: patches the page once, refreshes the secrets it must never type key by key.
+async function install(page, secrets = {}) {
+  if (states.has(page)) { states.get(page).secrets = new Set(Object.values(secrets)); return; }
+  const m = page.mouse, k = page.keyboard;
+  states.set(page, {
+    secrets: new Set(Object.values(secrets)), nativeHandleFill: null, cursor: { x: 0, y: 0 },
+    move: m.move.bind(m), type: k.type.bind(k), press: k.press.bind(k), down: k.down.bind(k), up: k.up.bind(k),
+  });
+  k.type = async (text, options = {}) => operation(options, async () => {
+    const h = await active(page);
+    try {
+      const secret = await h.evaluate(e => e.tagName === 'INPUT' && e.type === 'password');
+      if (secret || states.get(page).secrets.has(text))
+        return states.get(page).nativeHandleFill.call(h, (await h.inputValue()) + text, opts(options));
+      await type(page, text, h);
+    } finally { await h.dispose(); }
+  });
+  patchTarget(Object.getPrototypeOf(page.locator('body')), e => e.page());
+  const h = await page.locator('body').elementHandle().catch(() => null);
+  if (h) {
+    states.get(page).nativeHandleFill = Object.getPrototypeOf(h).fill;
+    patchTarget(Object.getPrototypeOf(h), async e => (await e.ownerFrame()).page());
+    await h.dispose();
+  }
+}
+
+module.exports = {
+  on: process.env.FORMWRIGHT_HUMAN_INPUT !== '0',
+  install,
+  nativeFill: (el, value, options) => { check(); return (fills.get(Object.getPrototypeOf(el)) || el.fill).call(el, value, opts(options)); },
+  runField: (ctl, end, fn) => scope.run({ ctl, end }, fn),
+};

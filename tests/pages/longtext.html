@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Role description</title>
+<!-- Counts the keys a box receives, so a test can tell typed text (one key per character) from text put in whole. -->
+<label for="d">Role Description</label>
+<textarea id="d" rows="4" cols="60"></textarea>
+<script>
+  // kept in the DOM: a test's script runs apart from the page's own and can't see its variables
+  const d = document.getElementById('d');
+  d.dataset.keys = 0;
+  d.addEventListener('keydown', e => { if (e.isTrusted) d.dataset.keys = +d.dataset.keys + 1; });
+</script>

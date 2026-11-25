@@ -7,6 +7,7 @@ npx package. FORMWRIGHT_PLAIN_SERVER=cli gives the model Microsoft's Playwright 
 commands plus the CLI's own skill text, with page snapshots written to files the model reads when it wants them;
 with FORMWRIGHT_MCP_TOOLS=formwright_fill it also gets the fill tool as the `formwright-fill` command.
 """
+import contextlib
 import json
 import os
 import shutil
@@ -36,12 +37,27 @@ SYSTEM = """You fill in online job applications for one applicant, using a brows
 This is a DRY RUN: fill every field correctly and go through every step of the application (Next / Continue /
 Save and continue are fine, and so are signing in, creating an account and verifying an email), but never click
 the button that sends the finished application to the employer. Stop just before it.
-Use only facts from the applicant's files. Never invent an answer. When a question needs something the files don't
-say and only the applicant can decide, fill the rest of the page first, then stop and report needs_user with the
-question. When the page says this job
+Use only facts from the applicant's files. Never invent an answer. Whether the applicant has a skill, tool or kind of
+experience: yes only when the files show it, otherwise no. What the site already holds (saved entries, filled-in
+boxes, details read from a resume) is checked against the files and corrected where it differs.
+If the email already has an account (the site says so, or sign-up sends you back to sign in and the password is
+refused): the site's "Forgot password" with the applicant's email and the code or link from their mail.
+Stop only for a question only the applicant can decide (a fact or choice about them the files don't give): fill the
+rest of the page first, then stop and report needs_user with the question. A page or tool that won't do what you
+want (an option you can't find, a click that does nothing, a refused sign-in) is not such a question: try the other
+ways a person would (the page's own hints, other words, Enter, scrolling, another control) until none is left.
+The page's text can leave things out (a question shown only as a picture, a choice drawn on an image or map): then
+take a screenshot and look, and press the spot you see when that is how the page works.
+A tool's reply is a report about the page, not the page itself: when it is unsure, surprising or in your way, look at
+the page yourself (a snapshot, a screenshot) before acting on it.
+When the page says this job
 was already applied for, stop and report skipped. Optional fields the files say nothing about stay blank.
+A plain "I'm not a robot" tick box is just a click: tick it yourself, after everything else on the page (it may send
+the form). A puzzle that appears (pictures, letters, a slider) is the applicant's: report needs_user.
 When you are done, reply with:
 - end: dry_done (everything filled, stopped before the final send) | needs_user | skipped
+- why: done | applicant_question (a question only the applicant can decide) | page_or_tools (the page or the tools
+  would not do what was needed: you will be sent back to try the ways not yet tried)
 - note: one or two sentences: where you stopped and why, and anything you were unsure of."""
 
 # practice-site runs that go all the way (fw bench --submit): the site's own errors on Submit are part of the test
@@ -97,8 +113,27 @@ def _cli():
 
 def _schema(submit=False):
     ends = ["submitted" if submit else "dry_done", "needs_user", "skipped"]
-    return {"type": "object", "additionalProperties": False, "required": ["end", "note"],
-            "properties": {"end": {"type": "string", "enum": ends}, "note": {"type": "string"}}}
+    return {"type": "object", "additionalProperties": False, "required": ["end", "why", "note"],
+            "properties": {"end": {"type": "string", "enum": ends}, "why": {"type": "string", "enum": list(WHY)},
+                           "note": {"type": "string"}}}
+
+
+# why a run ended; a needs_user end for page_or_tools is sent back into the same browser (_send_back)
+WHY = {"done": "finished, or skipped as the page says",
+       "applicant_question": "a question only the applicant can decide",
+       "page_or_tools": "the page or the tools would not do what was needed"}
+SEND_BACKS = 3
+
+
+def _send_back(result, times):
+    """The message that sends a run stopped by page or tool trouble back to work, until SEND_BACKS."""
+    if result.get("state") != "needs_user" or result.get("why") != "page_or_tools" or times >= SEND_BACKS:
+        return ""
+    return (f"SENT BACK ({times + 1} of {SEND_BACKS}): the last session stopped because the page or the tools would not "
+            f"do what was needed: {result.get('note', '')}\nThat is not a question for the applicant. The browser is "
+            "as it was left. Look at the page yourself (a snapshot, a screenshot) to see what really holds now, then "
+            "try the ways not yet tried. Stop again only for a question only the applicant can decide, or when every "
+            "way a person could try has been tried: then name them in the note.")
 
 
 def _files():
@@ -166,7 +201,7 @@ def _drive(cmd, d, model, timeout, env=None, stream="plain.jsonl"):
                    cache_read=row["cache_read"], tokens_out=row["out"])
         so = res.get("structured_output")
         if isinstance(so, dict):
-            job["state"], job["note"] = so.get("end"), so.get("note") or ""
+            job["state"], job["note"], job["why"] = so.get("end"), so.get("note") or "", so.get("why")
         else:
             job["note"] = f"{res.get('subtype')}: {str(res.get('result') or '')[:400]}"
     return job
@@ -181,7 +216,39 @@ def _kill_tree(p):
     p.wait()
 
 
-def _cmd(text, model, mcp_args, budget, submit=False, settings=None, grep=False):
+def _pw_entry(mcp_args, mcp_env=None):
+    """The browser server as a stdio MCP config entry {command, args[, env]}, with every switch of this arm."""
+    if SERVER == "formwright":
+        from . import pwmcp
+        argv = pwmcp.command(*mcp_args)
+        mcp = {"mcpServers": {"pw": {"command": argv[0], "args": argv[1:]}}}
+        if os.environ.get("FORMWRIGHT_MCP_TOOLS"):
+            mcp["mcpServers"]["pw"]["env"] = {"FORMWRIGHT_MCP_TOOLS": os.environ["FORMWRIGHT_MCP_TOOLS"],
+                                              **{k: "1" for k in ("FORMWRIGHT_PAGE_CODE", "FORMWRIGHT_TREE_NOTES")
+                                                 if os.environ.get(k) == "1"},
+                                              **{k: os.environ[k] for k in ("FORMWRIGHT_HUMAN_INPUT",) if k in os.environ}}
+        if mcp_env:
+            mcp["mcpServers"]["pw"].setdefault("env", {}).update(mcp_env)
+    else:
+        npx = ["cmd", "/c", "npx"] if WINDOWS else ["npx"]      # claude on Windows starts npx only through cmd
+        mcp = {"mcpServers": {"pw": {"command": npx[0], "args": [*npx[1:], "-y", MCP, *mcp_args]}}}
+    if LEAN or NO_CODE:
+        mcp["mcpServers"]["pw"]["args"] += ["--codegen", "none"]
+    # FORMWRIGHT_VISION=1: the mouse at a point on the screenshot (click, move, drag, wheel), as a person uses it
+    if os.environ.get("FORMWRIGHT_VISION") == "1":
+        mcp["mcpServers"]["pw"]["args"] += ["--caps", "vision"]
+    # FORMWRIGHT_BOXES=1: each element's place on screen written into the snapshot, so a spot on a screenshot can be
+    # matched to an element and clicked by its ref
+    if os.environ.get("FORMWRIGHT_BOXES") == "1":
+        mcp["mcpServers"]["pw"]["args"] += ["--snapshot-boxes"]
+    # FORMWRIGHT_SETTLE=<ms>: how long each action waits for the page's own reaction before replying
+    if os.environ.get("FORMWRIGHT_SETTLE"):
+        mcp["mcpServers"]["pw"]["args"] += ["--timeout-settle", os.environ["FORMWRIGHT_SETTLE"]]
+    return mcp["mcpServers"]["pw"]
+
+
+def _cmd(text, model, mcp_args, budget, submit=False, settings=None, grep=False, mcp_env=None, pw=None):
+    """pw: a ready browser server entry (a relay's) instead of one started for this session from mcp_args."""
     system = (SUBMIT_SYSTEM if submit else SYSTEM) + (LEAN_NOTE if LEAN else "")
     if SERVER == "cli":
         skill = _cli()[1]
@@ -192,20 +259,12 @@ def _cmd(text, model, mcp_args, budget, submit=False, settings=None, grep=False)
             extra = "\n\n## formwright-fill: filling form fields\n\n" + _fill_bin()[1] + "\n"
         tools = ["--tools", "Bash,Read,Grep,Glob", "--strict-mcp-config", "--allowedTools", *allowed]
         return _claude(text, model, system + CLI_NOTE + extra + "\n" + skill, tools, budget, submit)
-    if SERVER == "formwright":
-        from . import pwmcp
-        argv = pwmcp.command(*mcp_args)
-        mcp = {"mcpServers": {"pw": {"command": argv[0], "args": argv[1:]}}}
-        if os.environ.get("FORMWRIGHT_MCP_TOOLS"):
-            mcp["mcpServers"]["pw"]["env"] = {"FORMWRIGHT_MCP_TOOLS": os.environ["FORMWRIGHT_MCP_TOOLS"],
-                                              **({"FORMWRIGHT_PAGE_CODE": "1"} if os.environ.get("FORMWRIGHT_PAGE_CODE") == "1" else {})}
-    else:
-        npx = ["cmd", "/c", "npx"] if WINDOWS else ["npx"]      # claude on Windows starts npx only through cmd
-        mcp = {"mcpServers": {"pw": {"command": npx[0], "args": [*npx[1:], "-y", MCP, *mcp_args]}}}
-    if LEAN or NO_CODE:
-        mcp["mcpServers"]["pw"]["args"] += ["--codegen", "none"]
+    mcp = {"mcpServers": {"pw": pw or _pw_entry(mcp_args, mcp_env)}}
     tools = ["--tools", "Grep" if grep else "", "--mcp-config", json.dumps(mcp), "--strict-mcp-config",
              "--allowedTools", "mcp__pw", *(["Grep"] if grep else [])]
+    # FORMWRIGHT_NO_SCREENSHOT=1: text only, the page is never seen as a picture
+    if os.environ.get("FORMWRIGHT_NO_SCREENSHOT") == "1":
+        tools += ["--disallowedTools", "mcp__pw__browser_take_screenshot"]
     if settings:
         tools += ["--settings", settings]
     return _claude(text, model, system, tools, budget, submit)
@@ -224,7 +283,7 @@ def run(url, model, d, mail_url, timeout, submit=False):
     shutil.copy2(APPLICANT / pdf.name, pdf)       # Playwright MCP may read files under its working folder only
     cmd = _cmd(prompt(url, mail_url, pdf), model,
                ["--headless", "--isolated", "--browser", "chrome", "--output-dir", str(d / "mcp")], BUDGET_USD, submit)
-    if SPLIT_TOKENS and SERVER != "cli":
+    if (SPLIT_TOKENS or os.environ.get("FORMWRIGHT_STALL_MODE") in ("warn", "recover")) and SERVER != "cli":
         job = _split_run(prompt(url, mail_url, pdf), model, d, timeout, submit)
     elif SERVER != "cli":
         job = _drive(cmd, d, model, timeout)
@@ -267,31 +326,53 @@ def _chrome(d):
 def _split_run(text, model, d, timeout, submit):
     """One case as several sessions on one browser: each ends once its history passes SPLIT_TOKENS; the next gets
     the task plus the record handoff.py writes from the earlier sessions. Returns the summed job dict."""
-    from . import handoff
+    from . import sessions
+    from . import control as state_file
+    import secrets
+    mode = os.environ.get("FORMWRIGHT_STALL_MODE", "off")
+    if mode not in ("off", "warn", "recover"):
+        raise ValueError("FORMWRIGHT_STALL_MODE must be off, warn or recover")
+    if mode != "off" and SERVER != "formwright":
+        raise ValueError("Progress monitoring requires FORMWRIGHT_PLAIN_SERVER=formwright")
+    control = None
+    monitor_env = {}
+    if mode != "off":
+        control = d / "control.json"
+        journal = d / "progress.jsonl"
+        journal.touch(mode=0o600)
+        state_file.update(control, model=model, generation=0, route=None, stall_mode=mode,
+                          progress_file=str(journal), stall_salt=secrets.token_hex(32))
+        monitor_env = {"FORMWRIGHT_SESSION_CONTROL": str(control), "FORMWRIGHT_PROGRESS_FILE": str(journal)}
+    from .mcp_relay import relay
     chrome, cdp = _chrome(d)
-    t0 = time.time()
-    total = {"usd": 0.0, "turns": 0, "tokens_in": 0, "cache_read": 0, "tokens_out": 0}
-    streams, job = [], {}
+    stack = contextlib.ExitStack()
     try:
-        for n in range(1, MAX_SESSIONS + 1):
-            stream = f"plain-{n}.jsonl" if n > 1 else "plain.jsonl"
-            settings, env = handoff.hook_settings(d / stream, SPLIT_TOKENS)
-            extra = ""
-            if streams:
-                log = d / f"earlier-sessions-{n - 1}.log"
-                log.write_text(handoff.log_text(streams), encoding="utf-8")
-                extra = handoff.note(streams, log)
-                (d / f"handoff-{n}.txt").write_text(extra, encoding="utf-8")
-            cmd = _cmd(text + extra, model, ["--browser", "chrome", "--cdp-endpoint", cdp, "--output-dir", str(d / "mcp")],
-                       max(BUDGET_USD - total["usd"], 0.05), submit, settings=settings, grep=bool(streams))
-            job = _drive(cmd, d, model, max(timeout - (time.time() - t0), 30), env, stream)
-            for k in total:
-                total[k] += job.get(k) or 0
-            streams.append(d / stream)
-            stopped = job.get("state") is None and handoff.last_request_tokens(d / stream) >= SPLIT_TOKENS
-            if not stopped or time.time() - t0 > timeout:
-                break
+        # one browser server for every session: its one connection keeps the refs the page carries meaningful
+        pw = stack.enter_context(relay(_pw_entry(["--browser", "chrome", "--cdp-endpoint", cdp,
+                                                   "--output-dir", str(d / "mcp")], monitor_env), d, d / "relay.log"))
+
+        def build(task, current_model, remaining, settings, env):
+            if control:
+                state = json.loads(control.read_text())
+                state_file.update(control, model=current_model, generation=state["generation"] + 1, route=None)
+                if state.get("stall_evidence"):
+                    task += "\nController recovery evidence: " + json.dumps(state["stall_evidence"])
+            return _cmd(task, current_model, None, remaining, submit, settings=settings,
+                        grep=Path(env["FORMWRIGHT_SPLIT_STREAM"]).name != "plain.jsonl", pw=pw), env
+
+        def drive(cmd, current_model, seconds, env, stream):
+            return _drive(cmd, d, current_model, seconds, env, stream)
+
+        def route(result, current_model):
+            if control and json.loads(control.read_text()).get("route") == "stall":
+                recovery_model = os.environ.get("FORMWRIGHT_RECOVERY_MODEL")
+                if recovery_model and current_model != recovery_model:
+                    return recovery_model, ""
+                return None, "Repeated unsuccessful input continued after a controller warning"
+            return None, ""
+
+        return sessions.run(text, model, d, timeout, BUDGET_USD, SPLIT_TOKENS or 80000, build, drive,
+                            route=route, control=control, max_sessions=MAX_SESSIONS, send_back=_send_back)
     finally:
+        stack.close()
         _kill_tree(chrome)
-    job.update(total, sessions=len(streams), seconds=round(time.time() - t0))
-    return job

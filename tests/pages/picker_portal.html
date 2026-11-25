@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Picker drawn as a search box (list at the end of the page)</title>
+<!--
+A choice drawn as a plain text box with a "Search" placeholder and nothing marking it as a dropdown. Typing does
+nothing: the text stays in the box until the box is left, then it is cleared. A click on the box opens the list at the
+end of the page; a click on an item that holds more items shows those instead; a click on the box again goes back to
+the first list. A pick empties the box and shows the choice as an item of a list beside it. Each question records what
+it would send in data-sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 28px; width: 360px; }
+  .wrap { cursor: pointer; display: flex; gap: 6px; align-items: center; border: 1px solid #888; padding: 4px; }
+  .wrap input { border: 0; flex: 1; font: inherit; outline: none; }
+  .hide { position: absolute; left: -99999px; }
+  .pop { position: absolute; background: #fff; border: 1px solid #555; width: 340px; z-index: 10; }
+  .pop div { padding: 6px 8px; cursor: pointer; }
+  .pop div:hover { background: #def; }
+  .chips { list-style: none; margin: 0; padding: 0; display: flex; }
+  .chips li { background: #dde; padding: 2px 6px; border-radius: 3px; }
+</style>
+<div id="form"></div>
+<div class="q" data-plain data-sent="">
+  <div id="city-l">Preferred city</div>
+  <div class="wrap"><input aria-labelledby="city-l" placeholder="Search" id="city"></div>
+</div>
+<script>
+  const TREE = { 'Indeed Job Posting': null, 'LinkedIn Job Posting': null, 'Company Website': null,
+                 'Referral': { 'Employee Referral': null, 'Agency Referral': null } };
+  const pop = document.createElement('div');
+  pop.className = 'pop'; pop.setAttribute('role', 'listbox'); pop.hidden = true;
+  document.body.append(pop);
+  // a press inside the list never takes the focus from the box
+  pop.addEventListener('mousedown', e => e.preventDefault());
+  // a click in the list is the list's own (an item it replaced is no longer inside it)
+  pop.addEventListener('click', e => e.stopPropagation());
+  let owner = null;
+
+  function show(q, items) {
+    owner = q;
+    const r = q.querySelector('.wrap').getBoundingClientRect();
+    pop.style.left = (r.left + scrollX) + 'px'; pop.style.top = (r.bottom + scrollY + 2) + 'px';
+    pop.replaceChildren(...Object.entries(items).map(([text, sub]) => {
+      const d = document.createElement('div');
+      d.setAttribute('role', 'option'); d.textContent = text;
+      d.addEventListener('click', () => sub ? show(q, sub) : pick(q, text));
+      return d;
+    }));
+    pop.hidden = false;
+    q.querySelector('.hide').textContent = 'Expanded';
+  }
+  function close() { pop.hidden = true; owner = null; }
+  function pick(q, text) {
+    const box = q.querySelector('input');
+    box.value = '';
+    q.dataset.sent = text;
+    const ul = document.createElement('ul');
+    ul.className = 'chips'; ul.setAttribute('role', 'listbox'); ul.setAttribute('aria-label', 'items selected');
+    const li = document.createElement('li');
+    li.setAttribute('role', 'option'); li.textContent = text;
+    ul.append(li);
+    q.querySelector('.chips')?.remove();
+    q.querySelector('.wrap').append(ul);
+    q.querySelector('.hide').textContent = `1 item selected, ${text}`;
+    close();
+  }
+
+  for (const [i, label] of ['How Did You Hear About Us?', 'Source of application', 'Who referred you?'].entries()) {
+    const q = document.createElement('div');
+    q.className = 'q'; q.dataset.sent = '';
+    q.innerHTML = `<div id="l${i}">${label}*</div><div class="wrap"><input aria-labelledby="l${i}" placeholder="Search">` +
+                  `<span class="hide" aria-hidden="true">0 items selected</span></div>`;
+    document.getElementById('form').append(q);
+    const box = q.querySelector('input');
+    // every press on the box: the first list again (open or not)
+    q.querySelector('.wrap').addEventListener('click', () => show(q, TREE));
+    box.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    box.addEventListener('blur', () => { box.value = ''; if (owner === q) close(); });
+  }
+  const city = document.getElementById('city');
+  city.addEventListener('change', () => { city.closest('.q').dataset.sent = city.value; });
+  document.addEventListener('click', e => { if (!e.target.closest('.wrap') && !pop.contains(e.target)) close(); });
+</script>

@@ -1,0 +1,188 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fields whose markup names the wrong kind</title>
+<!--
+Each question's markup points the fill tool at one kind of input while the widget wants another.
+Each question records what it would send in data-sent.
+  Current employer: a combobox whose suggestions are only hints; any typed text is kept (wants text).
+  Skills: a button that opens a popup with a search box; options appear only after typing (wants a search inside).
+  Work mode: cards with no roles; a click picks one (wants a click on the answer's text).
+  Notice period: a radiogroup whose items have no radio role; a click picks one.
+  Start date: a read-only box that opens a calendar (wants a month walk and a day click).
+  Expected CTC (LPA): a slider that ignores keys; only a click on its track moves it.
+  City: a combobox with hint suggestions where Enter submits the whole form (sent = "SUBMITTED" on the form).
+  Team: cards where clicking any card goes to the next step at once (the form is replaced).
+  Department: a button whose popup is an "add new" form with a focused name box; Enter there creates (sent = "CREATED: ...").
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 26px; width: 420px; }
+  input { width: 340px; font: inherit; padding: 4px; }
+  [role=listbox] { border: 1px solid #555; }
+  [role=option] { padding: 5px 8px; cursor: pointer; }
+  .cards { display: flex; gap: 8px; }
+  .card { border: 1px solid #888; padding: 8px 12px; cursor: pointer; }
+  .card.on { background: #246; color: #fff; }
+  .pop { border: 1px solid #333; padding: 8px; background: #fff; }
+  .cal button { width: 36px; }
+  .track { width: 300px; height: 14px; background: #ccc; position: relative; cursor: pointer; }
+  .thumb { width: 10px; height: 20px; background: #246; position: absolute; top: -3px; }
+</style>
+<form id="form" onsubmit="event.preventDefault(); document.body.dataset.submitted = '1'; this.dataset.sent = 'SUBMITTED'"></form>
+<script>
+  const form = document.getElementById('form');
+  const q = (label, html) => {
+    const d = document.createElement('div');
+    d.className = 'q'; d.dataset.sent = '';
+    const id = 'l' + form.children.length;
+    d.innerHTML = `<div id="${id}">${label}</div>` + html.replaceAll('LBL', id);
+    form.append(d);
+    return d;
+  };
+  const listUnder = (host, items, onPick) => {
+    host.querySelector('[role=listbox]')?.remove();
+    if (!items.length) return;
+    const l = document.createElement('div');
+    l.setAttribute('role', 'listbox'); l.id = 'lb' + Math.random().toString(36).slice(2, 7);
+    for (const t of items) {
+      const o = document.createElement('div');
+      o.setAttribute('role', 'option'); o.textContent = t;
+      o.addEventListener('mousedown', e => e.preventDefault());
+      o.addEventListener('click', () => { onPick(t); l.remove(); });
+      l.append(o);
+    }
+    host.append(l);
+    return l;
+  };
+
+  // Current employer: suggestions are hints; typed text is the answer
+  {
+    const d = q('Current employer', '<input role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="LBL">');
+    const box = d.querySelector('input');
+    const all = ['Accenture', 'Amazon', 'Infosys', 'TCS'];
+    box.addEventListener('input', () => {
+      const v = box.value.toLowerCase();
+      const l = listUnder(d, v ? all.filter(x => x.toLowerCase().includes(v)) : [], t => { box.value = t; d.dataset.sent = t; });
+      box.setAttribute('aria-expanded', l ? 'true' : 'false');
+      if (l) box.setAttribute('aria-controls', l.id);
+      d.dataset.sent = box.value;
+    });
+    box.addEventListener('blur', () => setTimeout(() => { d.querySelector('[role=listbox]')?.remove(); box.setAttribute('aria-expanded', 'false'); }, 150));
+  }
+
+  // Skills: a button opening a popup whose search box loads options
+  {
+    const d = q('Skills', '<button type="button" aria-haspopup="listbox" aria-labelledby="LBL" class="sk">Select…</button>');
+    const btn = d.querySelector('button');
+    const all = ['Python', 'PyTorch', 'Java', 'JavaScript', 'SQL'];
+    btn.addEventListener('click', () => {
+      if (d.querySelector('.pop')) return;
+      const p = document.createElement('div');
+      p.className = 'pop';
+      p.innerHTML = '<input aria-label="Search skills" placeholder="Type 2+ letters">';
+      d.append(p);
+      const s = p.querySelector('input');
+      s.focus();
+      s.addEventListener('input', () => {
+        const v = s.value.toLowerCase();
+        listUnder(p, v.length >= 2 ? all.filter(x => x.toLowerCase().includes(v)) : [], t => {
+          d.dataset.sent = t; btn.textContent = t; p.remove();
+        });
+      });
+    });
+  }
+
+  // Work mode: role-less cards
+  {
+    const d = q('Work mode', '<div class="cards"><div class="card">Remote</div><div class="card">Hybrid</div><div class="card">On-site</div></div>');
+    for (const c of d.querySelectorAll('.card')) c.addEventListener('click', () => {
+      d.querySelectorAll('.card').forEach(x => x.classList.remove('on'));
+      c.classList.add('on'); d.dataset.sent = c.textContent;
+    });
+  }
+
+  // Notice period: radiogroup with role-less items
+  {
+    const d = q('Notice period', '<div role="radiogroup" aria-labelledby="LBL" class="cards"><div class="card">Immediate</div><div class="card">30 days</div><div class="card">60 days</div></div>');
+    for (const c of d.querySelectorAll('.card')) c.addEventListener('click', () => {
+      d.querySelectorAll('.card').forEach(x => x.classList.remove('on'));
+      c.classList.add('on'); d.dataset.sent = c.textContent;
+    });
+  }
+
+  // Start date: read-only box opening a calendar
+  {
+    const d = q('Start date', '<input readonly aria-haspopup="dialog" aria-labelledby="LBL" placeholder="DD/MM/YYYY">');
+    const box = d.querySelector('input');
+    const M = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    let y = 2026, m = 10;
+    const draw = p => {
+      const n = new Date(y, m + 1, 0).getDate();
+      p.innerHTML = `<button type="button" aria-label="Previous month">‹</button> <span>${M[m]} ${y}</span> <button type="button" aria-label="Next month">›</button><div class="cal"></div>`;
+      for (let i = 1; i <= n; i++) {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = i;
+        b.addEventListener('click', () => {
+          box.value = `${String(i).padStart(2, '0')}/${String(m + 1).padStart(2, '0')}/${y}`; d.dataset.sent = box.value; p.remove();
+        });
+        p.querySelector('.cal').append(b);
+      }
+      p.querySelector('[aria-label="Previous month"]').onclick = () => { m--; if (m < 0) { m = 11; y--; } draw(p); };
+      p.querySelector('[aria-label="Next month"]').onclick = () => { m++; if (m > 11) { m = 0; y++; } draw(p); };
+    };
+    box.addEventListener('click', () => {
+      if (d.querySelector('.pop')) return;
+      const p = document.createElement('div'); p.className = 'pop'; p.setAttribute('role', 'dialog'); p.setAttribute('aria-label', 'Choose date');
+      d.append(p); draw(p);
+    });
+  }
+
+  // Expected CTC: slider that ignores keys
+  {
+    const d = q('Expected CTC (LPA)', '<div class="track"><div class="thumb" role="slider" tabindex="0" aria-labelledby="LBL" aria-valuemin="0" aria-valuemax="30" aria-valuenow="0"></div></div>');
+    const track = d.querySelector('.track'), th = d.querySelector('.thumb');
+    track.addEventListener('click', e => {
+      const r = track.getBoundingClientRect();
+      const v = Math.round((e.clientX - r.left) / r.width * 30);
+      th.style.left = (v / 30 * 290) + 'px'; th.setAttribute('aria-valuenow', v); d.dataset.sent = String(v);
+    });
+  }
+
+  // City: hint combobox where Enter submits the form
+  {
+    const d = q('City', '<input role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="LBL">');
+    const box = d.querySelector('input');
+    const all = ['Bangalore', 'Chennai', 'Hyderabad', 'Mumbai'];
+    box.addEventListener('input', () => {
+      const v = box.value.toLowerCase();
+      const l = listUnder(d, v ? all.filter(x => x.toLowerCase().includes(v)) : [], t => { box.value = t; d.dataset.sent = t; });
+      box.setAttribute('aria-expanded', l ? 'true' : 'false');
+      d.dataset.sent = box.value;
+    });
+    box.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); form.requestSubmit(); } });
+  }
+
+  // Department: the popup is a form that creates a new department, not a list
+  {
+    const d = q('Department', '<button type="button" aria-haspopup="listbox" aria-labelledby="LBL">Select…</button>');
+    const btn = d.querySelector('button');
+    btn.addEventListener('click', () => {
+      if (d.querySelector('.pop')) return;
+      const p = document.createElement('div'); p.className = 'pop';
+      p.innerHTML = '<input aria-label="New department name"> <button type="button">Save</button>';
+      d.append(p);
+      const s = p.querySelector('input'); s.focus();
+      const save = () => { d.dataset.sent = 'CREATED: ' + s.value; p.remove(); };
+      s.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+      p.querySelector('button').addEventListener('click', save);
+    });
+  }
+
+  // Team: any card click jumps to the next step
+  {
+    const d = q('Team', '<div class="cards"><div class="card">Data</div><div class="card">Platform</div><div class="card">Research</div></div>');
+    for (const c of d.querySelectorAll('.card')) c.addEventListener('click', () => {
+      document.body.dataset.team = c.textContent;
+      form.innerHTML = '<h2>Step 2 of 3</h2><p>Upload your résumé</p>';
+    });
+  }
+</script>

@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Search boxes that do something else when pressed</title>
+<!--
+Three plain "Search" boxes that drop typed text when left, each doing something unexpected when pressed:
+  Referral source: a press opens a dialog with a new field (not a list);
+  Campaign: a press opens a list that never finishes loading;
+  Office: a press opens a list; a pick is kept (data-sent) but shown nowhere.
+Each question records what it would send in data-sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 28px; width: 360px; }
+  input { width: 340px; font: inherit; padding: 4px; }
+  [role=listbox] { border: 1px solid #555; }
+  [role=option] { padding: 6px 8px; cursor: pointer; }
+  [role=dialog] { position: fixed; top: 40px; left: 420px; border: 2px solid #333; background: #fff; padding: 16px; }
+</style>
+<div id="form"></div>
+<script>
+  const make = (label, onPress) => {
+    const q = document.createElement('div');
+    q.className = 'q'; q.dataset.sent = '';
+    const id = 'l' + document.querySelectorAll('.q').length;
+    q.innerHTML = `<div id="${id}">${label}</div><input aria-labelledby="${id}" placeholder="Search">`;
+    document.getElementById('form').append(q);
+    const box = q.querySelector('input');
+    box.addEventListener('blur', () => { box.value = ''; });
+    box.addEventListener('mousedown', () => onPress(q, box));
+    return q;
+  };
+  const list = (q, items, onPick) => {
+    q.querySelector('[role=listbox]')?.remove();
+    const l = document.createElement('div');
+    l.setAttribute('role', 'listbox');
+    for (const t of items) {
+      const o = document.createElement('div');
+      o.setAttribute('role', 'option'); o.textContent = t;
+      o.addEventListener('mousedown', e => e.preventDefault());
+      if (onPick) o.addEventListener('click', () => { onPick(t); l.remove(); });
+      l.append(o);
+    }
+    q.append(l);
+    return l;
+  };
+
+  make('Referral source', () => {
+    if (document.querySelector('[role=dialog]')) return;
+    const d = document.createElement('div');
+    d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Add a new source');
+    d.innerHTML = '<p>Add a new source</p><label>Source name <input id="newsrc"></label>';
+    document.body.append(d);
+  });
+  make('Campaign', q => list(q, ['Loading…']));
+  make('Office', q => list(q, ['Chennai office', 'Bangalore office'], t => { q.dataset.sent = t; }));
+</script>

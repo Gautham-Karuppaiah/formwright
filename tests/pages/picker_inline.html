@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Picker drawn as a search box (menu inside the question)</title>
+<!--
+The same behaviour as picker_portal.html, built another way: a search-type box inside its label, the list a menu drawn
+inside the question, opened by a press on the box, and the choice shown as a tag of plain text with a remove button.
+Typing does nothing and is cleared when the question is left; a press on an item that holds more items shows those; a
+press on the box again goes back to the first list. Each question records what it would send in data-sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  fieldset { border: 0; margin: 0 0 28px; padding: 0; width: 360px; }
+  label input { display: block; width: 340px; font: inherit; padding: 4px; }
+  [role=menu] { border: 1px solid #555; margin-top: 2px; }
+  [role=menuitem] { display: block; width: 100%; text-align: left; border: 0; background: #fff; padding: 6px 8px; font: inherit; }
+  [role=menuitem]:hover { background: #def; }
+  .tag { display: inline-block; background: #dde; padding: 2px 6px; margin-top: 4px; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<fieldset data-plain data-sent="">
+  <label>Preferred city <input type="search" id="city"></label>
+</fieldset>
+<script>
+  const TREE = [['Indeed Job Posting'], ['LinkedIn Job Posting'], ['Company Website'],
+                ['Referral', [['Employee Referral'], ['Agency Referral']]]];
+
+  for (const label of ['How Did You Hear About Us?', 'Source of application', 'Who referred you?']) {
+    const q = document.createElement('fieldset');
+    q.dataset.sent = '';
+    q.innerHTML = `<label>${label} <input type="search"></label><div class="chosen"></div>`;
+    document.getElementById('form').append(q);
+    const box = q.querySelector('input');
+    let menu = null;
+    const close = () => { menu?.remove(); menu = null; };
+    const open = items => {
+      close();
+      menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      for (const [text, sub] of items) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.setAttribute('role', 'menuitem'); b.textContent = text;
+        b.addEventListener('pointerdown', e => e.preventDefault());     // the box keeps the focus
+        b.addEventListener('click', () => sub ? open(sub) : choose(text));
+        menu.append(b);
+      }
+      q.querySelector('label').after(menu);
+    };
+    const choose = text => {
+      box.value = '';
+      q.dataset.sent = text;
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.append(text + ' ');
+      const x = document.createElement('button');
+      x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'remove');
+      x.addEventListener('click', () => { tag.remove(); q.dataset.sent = ''; });
+      tag.append(x);
+      q.querySelector('.chosen').replaceChildren(tag);
+      close();
+    };
+    // every press on the box: the first list again (open or not)
+    box.addEventListener('pointerdown', () => open(TREE));
+    box.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    q.addEventListener('focusout', e => { if (!q.contains(e.relatedTarget)) { box.value = ''; close(); } });
+  }
+  const city = document.getElementById('city');
+  city.addEventListener('change', () => { city.closest('fieldset').dataset.sent = city.value; });
+</script>

@@ -249,13 +249,21 @@ class Fill(unittest.TestCase):
 
     def test_F9_text_that_is_only_a_search_is_not_ok(self):
         """workday: pickers drawn as plain text boxes with no dropdown markers; typed text is only a search and the
-        page drops it when the box is left. Nothing is picked, so no line may say ok."""
+        page drops it when the box is left. A line says ok only for what the page holds: the school, picked from the
+        list it opens; never Field of Study, whose answer sits inside a heading only the model can choose."""
+        school = "Coromandel Institute of Technology, Chennai Campus"
         def fields(s):
-            return [{"target": ref(s, "textbox", "School or University"), "value": "Coromandel Institute of Technology, Chennai Campus"},
+            return [{"target": ref(s, "textbox", "School or University"), "value": school},
                     {"target": ref(s, "textbox", "Field of Study"), "value": "Computer Science"}]
         state, reply = self.run_page("workday", fields, before=self.APPLY)
-        self.assertIn("\n0 ok", reply)
-        self.assertIn("until the tool left it", reply)
+        got = state.get("fields") or {}
+        school_line = next(l for l in reply.splitlines() if "School or University" in l and re.match(r"(ok|NOT DONE|UNSURE) ", l))
+        study_line = next(l for l in reply.splitlines() if "Field of Study" in l and re.match(r"(ok|NOT DONE|UNSURE) ", l))
+        if school_line.startswith("ok "):
+            self.assertEqual(got.get("wd_school"), school, reply)
+        self.assertFalse(got.get("wd_study"), reply)
+        self.assertFalse(study_line.startswith("ok "), reply)
+        self.assertIn("did not keep the text", study_line)
 
     def test_F10_one_radio_given_its_own_label_is_chosen(self):
         """workday: the radio "No" given "No" is chosen; the radio "Yes" given false can't be unticked: not ok."""
@@ -436,6 +444,20 @@ class Fill(unittest.TestCase):
         self.assertFalse(f.get("tr_dept"), reply)
         self.assertFalse(self.line(reply, "City of the office").startswith("ok"), reply)
         self.assertFalse(self.line(reply, "Department").startswith("ok"), reply)
+
+    def test_T18_an_option_shown_twice_is_picked_when_its_heading_is_named(self):
+        """"Sindh › Hyderabad" and "Sales › Other": the option under that heading, ok because the field shows which."""
+        f, reply = self.trap(lambda s: [{"target": ref(s, "combobox", "City of the office"), "name": "City of the office", "value": "Sindh › Hyderabad"},
+                                        {"target": ref(s, "combobox", "Department"), "name": "Department", "value": "Sales > Other"}])
+        self.assertEqual(f.get("tr_where"), "Hyderabad, Sindh", reply)
+        self.assertEqual(f.get("tr_dept"), "sales-other", reply)
+        self.assertTrue(self.line(reply, "City of the office").startswith("ok"), reply)
+        self.assertTrue(self.line(reply, "Department").startswith("ok"), reply)
+
+    def test_T18b_a_repeated_option_reply_says_how_to_name_one(self):
+        """The refusal for a repeated option tells the model the form that picks one."""
+        f, reply = self.trap(lambda s: [{"target": ref(s, "combobox", "Department"), "name": "Department", "value": "Other"}])
+        self.assertIn('"Engineering › Other"', reply)
 
     def test_T17_a_group_showing_an_error_after_the_choice_is_not_ok(self):
         """Choosing "No" makes the question's own group say it rules the applicant out: at most unsure."""

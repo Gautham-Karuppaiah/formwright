@@ -32,8 +32,8 @@ For secrets supplied during a session, set `FORMWRIGHT_SECRETS_FILE` to a JSON f
 
 ## Practice forms
 
-`bench/site` has 21 forms built with react-select, MUI, Headless UI, Downshift and react-datepicker. Each one is
-graded from what the page itself recorded, and the agent sends each form at the end. Building them needs Node: `cd bench/site && npm ci`.
+Practice web forms that an agent fills and sends, each graded on what the form actually received. Building
+them needs Node: `cd bench/site && npm ci`.
 
 ```bash
 fw bench                                                   # agent alone (Haiku by default)

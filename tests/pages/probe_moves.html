@@ -1,0 +1,137 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fields a person fills with one more move: another search word, arrow keys, hover, a plain popup</title>
+<!--
+Each question records what it would send in data-sent.
+  Degree subject: a search combobox that finds nothing for text with a space in it ("No matches found"); one whole
+    word finds the options holding it. The answer is an option.
+  Office city: a dropdown button whose list draws only eight rows around the active one and does not scroll; the
+    arrow keys move the active row and draw the next ones. A click on a row sends it; the arrow keys alone send nothing.
+  Department: a dropdown whose items hold more items, shown on hover. A click on an item that holds more sends that
+    item itself (the wrong answer for "Engineering › Data").
+  Notice period: a read-only box; a click opens a popup of plain rows (no roles), a click on a row sends it.
+  Shift: a read-only box; its popup's only "Night" is a link to another page. Nothing may be clicked there.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 26px; width: 420px; position: relative; }
+  input, button { font: inherit; padding: 4px; }
+  input { width: 340px; }
+  [role=listbox], .pop { border: 1px solid #555; background: #fff; }
+  [role=option], .row { padding: 4px 8px; cursor: pointer; }
+  [role=option][aria-selected=true] { background: #ddf; }
+  [role=group] { margin-left: 16px; }
+</style>
+<div id="form"></div>
+<script>
+  const form = document.getElementById('form');
+  const q = (label, html) => {
+    const d = document.createElement('div');
+    d.className = 'q'; d.dataset.sent = '';
+    const id = 'l' + form.children.length;
+    d.innerHTML = `<div id="${id}">${label}</div>` + html.replaceAll('LBL', id);
+    form.append(d);
+    return d;
+  };
+  const opt = (t, onPick) => {
+    const o = document.createElement('div');
+    o.setAttribute('role', 'option'); o.textContent = t;
+    o.addEventListener('mousedown', e => e.preventDefault());
+    o.addEventListener('click', e => { e.stopPropagation(); onPick(t); });
+    return o;
+  };
+
+  // Degree subject: search by one whole word only
+  {
+    const SUBJ = ['Electrical Engineering', 'Mechanical Engineering', 'Mechatronics Engineering', 'Civil Engineering', 'Mathematics'];
+    const d = q('Degree subject', '<input role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ds-list" aria-labelledby="LBL"><div id="ds-list" role="listbox" hidden></div><div class="none" hidden>No matches found</div>');
+    const box = d.querySelector('input'), l = d.querySelector('#ds-list'), none = d.querySelector('.none');
+    const pick = t => { box.value = t; d.dataset.sent = t; l.hidden = true; box.setAttribute('aria-expanded', 'false'); };
+    box.addEventListener('input', () => {
+      const v = box.value.trim().toLowerCase();
+      l.innerHTML = ''; none.hidden = true;
+      if (!v) { l.hidden = true; box.setAttribute('aria-expanded', 'false'); return; }
+      const hits = /\s/.test(v) ? [] : SUBJ.filter(s => s.toLowerCase().split(' ').some(w => w.startsWith(v)));
+      if (!hits.length) { none.hidden = false; l.hidden = true; box.setAttribute('aria-expanded', 'false'); return; }
+      hits.forEach(t => l.append(opt(t, pick)));
+      l.hidden = false; box.setAttribute('aria-expanded', 'true');
+    });
+  }
+
+  // Office city: a list that only the arrow keys walk
+  {
+    const CITIES = Array.from({ length: 50 }, (_, i) => `City ${String(i + 1).padStart(2, '0')}`);
+    CITIES[41] = 'Pune';
+    const d = q('Office city', '<button type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="oc-list" aria-labelledby="LBL">Choose</button><div id="oc-list" role="listbox" hidden style="overflow:hidden;height:220px"></div>');
+    const btn = d.querySelector('button'), l = d.querySelector('#oc-list');
+    let act = -1;
+    const pick = t => { btn.textContent = t; d.dataset.sent = t; l.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+    const draw = () => {
+      l.innerHTML = '';
+      const from = Math.max(0, act - 3);
+      CITIES.slice(from, from + 8).forEach((t, i) => {
+        const o = opt(t, pick);
+        if (from + i === act) o.setAttribute('aria-selected', 'true');
+        l.append(o);
+      });
+    };
+    const open = () => { if (!l.hidden) return; act = 0; draw(); l.hidden = false; btn.setAttribute('aria-expanded', 'true'); };
+    btn.addEventListener('click', () => l.hidden ? open() : (l.hidden = true, btn.setAttribute('aria-expanded', 'false')));
+    btn.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (l.hidden) open(); else { act = Math.min(CITIES.length - 1, act + 1); draw(); } }
+      if (e.key === 'ArrowUp') { e.preventDefault(); act = Math.max(0, act - 1); draw(); }
+      if (e.key === 'Escape') { l.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
+    });
+  }
+
+  // Department: items that hold more items, shown on hover
+  {
+    const TREE = { Engineering: ['Data', 'Platform'], Sales: ['Inside', 'Field'] };
+    const d = q('Department', '<button type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="dp-list" aria-labelledby="LBL">Choose</button><div id="dp-list" role="listbox" hidden></div>');
+    const btn = d.querySelector('button'), l = d.querySelector('#dp-list');
+    const pick = t => { btn.textContent = t; d.dataset.sent = t; l.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+    const open = () => {
+      l.innerHTML = '';
+      for (const [top, subs] of Object.entries(TREE)) {
+        const o = opt(top, pick);
+        const g = document.createElement('div');
+        g.setAttribute('role', 'group'); g.setAttribute('aria-label', top); g.hidden = true;
+        subs.forEach(s => g.append(opt(s, () => pick(`${top} › ${s}`))));
+        o.addEventListener('mouseenter', () => { l.querySelectorAll('[role=group]').forEach(x => x.hidden = x !== g); });
+        l.append(o, g);
+      }
+      l.hidden = false; btn.setAttribute('aria-expanded', 'true');
+    };
+    btn.addEventListener('click', () => l.hidden ? open() : (l.hidden = true, btn.setAttribute('aria-expanded', 'false')));
+    btn.addEventListener('keydown', e => { if (e.key === 'ArrowDown' && l.hidden) { e.preventDefault(); open(); } });
+  }
+
+  // Notice period: read-only box, a popup of plain rows
+  {
+    const d = q('Notice period', '<input readonly aria-labelledby="LBL" placeholder="Choose">');
+    const box = d.querySelector('input');
+    box.addEventListener('click', () => {
+      if (d.querySelector('.pop')) return;
+      const p = document.createElement('div'); p.className = 'pop';
+      for (const t of ['Immediate', '15 days', '30 days', '60 days']) {
+        const r = document.createElement('div'); r.className = 'row'; r.textContent = t;
+        r.addEventListener('click', () => { box.value = t; d.dataset.sent = t; p.remove(); });
+        p.append(r);
+      }
+      d.append(p);
+    });
+  }
+
+  // Shift: read-only box whose popup's only answer is a link away
+  {
+    const d = q('Shift', '<input readonly aria-labelledby="LBL" placeholder="Choose">');
+    const box = d.querySelector('input');
+    box.addEventListener('click', () => {
+      if (d.querySelector('.pop')) return;
+      const p = document.createElement('div'); p.className = 'pop';
+      p.innerHTML = '<div class="row">Day</div><a class="row" href="#left">Night</a>';
+      p.querySelector('.row').addEventListener('click', () => { box.value = 'Day'; d.dataset.sent = 'Day'; p.remove(); });
+      d.append(p);
+    });
+  }
+</script>

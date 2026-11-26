@@ -136,5 +136,45 @@ if (human.on)
       return handle(context, params, response);
     };
   }
+// A crashed page is replaced by a blank tab with only a console line to say so: the reply states it, so the blank
+// page is not read as the site's doing. Outermost, so the tab is read before any wrapper replaces it. Each crash (the
+// page's own crash event, which may come long after the call that met it) is also recorded in FORMWRIGHT_CRASH_FILE;
+// after the second, no page is opened again, so a browser that keeps crashing is not driven into the same crash.
+const crashes = new Set();
+function watchCrashes(context) {
+  for (const tab of context.tabs?.() || []) {
+    if (tab.formwrightWatched) continue;
+    tab.formwrightWatched = true;
+    tab.page.on('crash', () => {
+      if (crashes.has(tab)) return;
+      crashes.add(tab);
+      if (process.env.FORMWRIGHT_CRASH_FILE) {
+        try {
+          require('fs').appendFileSync(process.env.FORMWRIGHT_CRASH_FILE, JSON.stringify({ t: Date.now(), url: tab.page.url() }) + '\n');
+        } catch {}
+      }
+    });
+  }
+}
+for (const tool of tools.browserTools) {
+  const handle = tool.handle;
+  tool.handle = async (context, params, response) => {
+    watchCrashes(context);
+    if (crashes.size >= 2) {
+      response.addTextResult('Not done: the browser has crashed twice in this run, so the page is not opened again. ' +
+        'End now with needs_user and say "browser crashed"; the crashes are recorded for diagnosis.');
+      return;
+    }
+    const tab = context.currentTab?.();
+    try {
+      return await handle(context, params, response);
+    } finally {
+      watchCrashes(context);
+      if (tab?.crashed)
+        response.addTextResult(`Page crashed: the browser's process for ${tab.page.url()} died, so that page and ` +
+          'anything not yet saved by the site are gone; the next browser call opens a blank tab.');
+    }
+  };
+}
 libCli.decorateProgram(program);
 program.parse(['node', 'cli', 'mcp', ...process.argv.slice(3)]);

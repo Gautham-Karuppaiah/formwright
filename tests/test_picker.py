@@ -80,10 +80,13 @@ class Picker:
         self.assertTrue(self.line(6, QUESTIONS[2]).startswith("ok "), self.line(6, QUESTIONS[2]))
 
     def test_a_plain_box_keeps_its_text(self):
-        # only that no list is tried: whether a kept search text counts as the answer is the text path's own call
-        self.assertEqual(self.sent[3], "Chennai", self.line(8, QUESTIONS[3]))
-        self.assertFalse(self.line(8, QUESTIONS[3]).startswith("NOT DONE "), self.line(8, QUESTIONS[3]))
-        self.assertNotIn("as a list", self.line(8, QUESTIONS[3]))
+        # a box that may want a pick is probed; with no list to pick from, it ends holding the text it was given.
+        # Whether a kept search text counts as the answer is the text path's own call.
+        line = self.line(8, QUESTIONS[3])
+        self.assertEqual(self.sent[3], "Chennai", line)
+        self.assertFalse(line.startswith("NOT DONE "), line)
+        if "as a list" in line:
+            self.assertIn("typed the text back", line)
 
 
 @unittest.skipUnless(os.environ.get("FORMWRIGHT_BROWSER_TESTS") == "1", "needs a browser: FORMWRIGHT_BROWSER_TESTS=1")

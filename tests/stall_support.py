@@ -27,6 +27,8 @@ class Fixture:
                       function render(){document.getElementById('rows').innerHTML=records.map(i=>'<tr><td>Record '+i+'</td></tr>').join('');}
                       function move(){let i=records.indexOf(20);if(i>0){[records[i-1],records[i]]=[records[i],records[i-1]];render();}}
                       render();</script>''')
+                elif urlsplit(self.path).path == '/typing':
+                    self.wfile.write(b'<h1>About you</h1><label>Full name <input name="name"></label>')
                 elif urlsplit(self.path).path == '/embedded':
                     self.wfile.write(('<h1>Embedded form</h1><iframe style="width:900px;height:700px" src="/?' +
                                       urlsplit(self.path).query + '"></iframe>').encode())

@@ -203,7 +203,11 @@ def _drive(cmd, d, model, timeout, env=None, stream="plain.jsonl"):
         if isinstance(so, dict):
             job["state"], job["note"], job["why"] = so.get("end"), so.get("note") or "", so.get("why")
         else:
-            job["note"] = f"{res.get('subtype')}: {str(res.get('result') or '')[:400]}"
+            # an API error still ends with subtype "success"; the error names what happened
+            kind = (res.get("api_error") or "error") if res.get("is_error") else res.get("subtype")
+            job["note"] = f"{kind}: {str(res.get('result') or '')[:400]}"
+        if res.get("is_error") and res.get("api_error") == "usage_limit_reached":
+            job["usage_limit"] = str(res.get("result") or "usage limit reached")
     return job
 
 
@@ -307,7 +311,11 @@ def run(url, model, d, mail_url, timeout, submit=False):
 def _chrome(d):
     """A headless Chrome of our own that outlives each session attached to it: (process, CDP endpoint)."""
     prof = d / "chrome-profile"
-    binary = next(filter(None, (shutil.which(b) for b in ("google-chrome-stable", "google-chrome", "chrome"))), None)
+    # on PATH, else where the installers put it (Windows and macOS don't add Chrome to PATH)
+    usual = [Path(os.environ.get(v, "-")) / "Google/Chrome/Application/chrome.exe" for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+    usual.append(Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+    binary = next(filter(None, (shutil.which(b) for b in ("google-chrome-stable", "google-chrome", "chrome"))), None) or \
+        next((str(p) for p in usual if p.is_file()), None)
     if not binary:
         raise RuntimeError("split runs need Chrome on PATH")
     # basic password store + mock keychain: a desktop keyring would otherwise ask to unlock a wallet

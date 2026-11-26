@@ -99,8 +99,10 @@ def browser(directory, profile=None, headless=False, args=(), config=None):
         # pages see the web platform of a normal Chrome: Playwright's own --disable-features also turns off features a
         # page can test for (third-party storage partitioning, HTTPS upgrades, paint holding); a later copy of the
         # switch replaces it and keeps off only browser-UI features no page can observe
+        # --keep-alive-for-test: Chrome quits when its last window closes, and the browser server replaces a crashed
+        # tab by closing it before opening the next, so a crash in the only tab would end the run's browser
         context = pw.chromium.launch_persistent_context(str(profile),
-                    args=[*args, f"--disable-features={','.join(UI_ONLY_FEATURES)}",
+                    args=[*args, f"--disable-features={','.join(UI_ONLY_FEATURES)}", "--keep-alive-for-test",
                           "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"], **options)
         try:
             if not port_file.exists():

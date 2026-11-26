@@ -1,0 +1,117 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>List traits</title>
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 24px 0; width: 380px; }
+  .hint { color: #555; font-size: 13px; }
+  .list { border: 1px solid #aaa; background: #fff; max-height: 220px; overflow: auto; width: 360px; }
+  .list [role=option] { padding: 4px 8px; cursor: pointer; }
+  .list [role=option][aria-selected=true] { background: #cde; }
+  .pick { min-width: 200px; text-align: left; }
+</style></head>
+<body>
+<!-- A box that moves the focus elsewhere part way through typing. -->
+<div class="q">
+  <label for="city">Your city</label>
+  <input id="city" autocomplete="off">
+</div>
+<div class="q"><button type="button" id="map-picker" aria-label="Pick on the map">Map</button></div>
+
+<!-- A dropdown with a hint below it naming one of its options; a click on an option closes the list and takes nothing. -->
+<div class="q">
+  <div id="l-permit">Do you need a work permit?</div>
+  <input id="permit" role="combobox" aria-labelledby="l-permit" aria-describedby="permit-hint" aria-autocomplete="list"
+         aria-controls="permit-list" aria-expanded="false" autocomplete="off" placeholder="Select...">
+  <div id="permit-hint" class="hint">Select Yes if you need sponsorship to work here.</div>
+</div>
+
+<!-- A dropdown taking several picks: the button shows what is chosen, a click on an option turns it on or off and leaves
+     the list open. -->
+<div class="q">
+  <div id="l-skills">Skills used daily</div>
+  <button type="button" id="skills" class="pick" role="combobox" aria-haspopup="listbox" aria-controls="skills-list"
+          aria-expanded="false" aria-labelledby="l-skills skills"></button>
+</div>
+
+<!-- A search dropdown that says it is busy while it asks the server: meanwhile it shows the results of the last search
+     it finished, and the new ones come a moment after typing stops. -->
+<div class="q">
+  <div id="l-study">Field of study</div>
+  <input id="study" role="combobox" aria-labelledby="l-study" aria-autocomplete="list" aria-controls="study-list"
+         aria-expanded="false" autocomplete="off">
+</div>
+
+<script>
+document.getElementById('city').addEventListener('input', e => {
+  if (e.target.value.length === 3) document.getElementById('map-picker').focus();
+});
+
+function popup(id) {
+  const l = document.createElement('div');
+  l.id = id; l.className = 'list'; l.setAttribute('role', 'listbox'); l.hidden = true;
+  document.body.append(l);
+  return l;
+}
+function options(list, texts, onPick) {
+  list.replaceChildren(...texts.map(t => {
+    const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = t;
+    o.addEventListener('mousedown', e => e.preventDefault());
+    o.addEventListener('click', () => onPick(t, o));
+    return o;
+  }));
+}
+
+// work permit: the click closes the list, nothing is taken
+{
+  const input = document.getElementById('permit'), list = popup('permit-list');
+  const show = () => {
+    const q = input.value.trim().toLowerCase();
+    options(list, ['Yes', 'No'].filter(t => t.toLowerCase().startsWith(q)), () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); });
+    list.hidden = false; input.setAttribute('aria-expanded', 'true');
+  };
+  input.addEventListener('input', show);
+  input.addEventListener('keydown', e => { if (e.key === 'ArrowDown') show(); if (e.key === 'Escape') { list.hidden = true; input.setAttribute('aria-expanded', 'false'); } });
+  input.addEventListener('click', show);
+  input.addEventListener('blur', () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); });
+}
+
+// skills: several picks, a click toggles
+{
+  const btn = document.getElementById('skills'), list = popup('skills-list');
+  list.setAttribute('aria-multiselectable', 'true');
+  const chosen = new Set(['Python', 'SQL']);
+  const draw = () => {
+    btn.textContent = [...chosen].join(', ') || 'Select...';
+    options(list, ['Python', 'SQL', 'Go', 'Rust'], t => { chosen.has(t) ? chosen.delete(t) : chosen.add(t); draw(); });
+    list.querySelectorAll('[role=option]').forEach(o => o.setAttribute('aria-selected', String(chosen.has(o.textContent))));
+    document.body.dataset.skills = [...chosen].join(',');
+  };
+  const open = v => { list.hidden = !v; btn.setAttribute('aria-expanded', String(v)); };
+  draw();
+  btn.addEventListener('click', () => open(list.hidden));
+  btn.addEventListener('keydown', e => { if (e.key === 'ArrowDown') { e.preventDefault(); open(true); } if (e.key === 'Escape') open(false); });
+  document.addEventListener('mousedown', e => { if (!btn.contains(e.target) && !list.contains(e.target)) open(false); });
+}
+
+// field of study: busy while the "server" answers; the last finished search's results meanwhile
+{
+  const input = document.getElementById('study'), list = popup('study-list');
+  const ALL = ['Accounting', 'Biology', 'Chemistry', 'Design', 'Economics', 'Civil Engineering', 'Electrical Engineering',
+               'Mechanical Engineering', 'Mathematics', 'Physics'];
+  let done = '', timer = null;
+  const results = q => q ? ALL.filter(t => t.toLowerCase().includes(q.toLowerCase())) : ALL.slice(0, 5);
+  const show = q => {
+    options(list, results(q), t => { input.value = t; list.hidden = true; input.setAttribute('aria-expanded', 'false'); });
+    list.hidden = false; input.setAttribute('aria-expanded', 'true');
+  };
+  const busy = v => { input.setAttribute('aria-busy', String(v)); list.setAttribute('aria-busy', String(v)); };
+  input.addEventListener('input', () => {
+    show(done); busy(true);
+    clearTimeout(timer);
+    timer = setTimeout(() => { done = input.value.trim(); show(done); busy(false); }, 1500);
+  });
+  input.addEventListener('keydown', e => { if (e.key === 'ArrowDown') show(done); if (e.key === 'Escape') { list.hidden = true; input.setAttribute('aria-expanded', 'false'); } });
+  input.addEventListener('blur', () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); });
+}
+</script>
+</body></html>

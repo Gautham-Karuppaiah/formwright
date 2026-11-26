@@ -1,4 +1,4 @@
-// Person-like input, on unless FORMWRIGHT_HUMAN_INPUT=0: clicks arrive along a curved mouse path at an off-centre
+// Person-like input, on unless FORMWRIGHT_HUMAN_INPUT=0: clicks and hovers arrive along a curved mouse path at an off-centre
 // point, text is typed key by key at uneven speed with a real Shift for capitals and symbols. Patches the page's
 // click/fill/type so every tool (the fill tool and Playwright MCP's own) moves the same way.
 // Principles: the field deadline bounds every added wait; typing stops when its box is replaced or loses focus;
@@ -45,11 +45,21 @@ async function guard(h) {
   const ok = await h.evaluate(e => {
     let a = e.getRootNode().activeElement;
     while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
-    return { connected: e.isConnected, focused: e === a || e.contains(a) };
+    const focused = e === a || e.contains(a);
+    // where the focus went, as the page names it: tag, id/name/role, and its label when it has one
+    let to = 'nothing';
+    if (!focused && a && a !== a.ownerDocument.body && a !== a.ownerDocument.documentElement) {
+      const c = t => (t || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      const by = (a.getAttribute('aria-labelledby') || '').split(/\s+/).map(i => a.ownerDocument.getElementById(i)?.innerText || '').join(' ');
+      const label = c(a.getAttribute('aria-label') || (a.labels && a.labels[0] && a.labels[0].innerText) || by || a.getAttribute('placeholder'));
+      to = `<${a.tagName.toLowerCase()}${a.id ? ` id=${a.id}` : a.getAttribute('name') ? ` name=${a.getAttribute('name')}` : ''}` +
+           `${a.getAttribute('role') ? ` role=${a.getAttribute('role')}` : ''}>${label ? ` ${JSON.stringify(label)}` : ''}`;
+    }
+    return { connected: e.isConnected, focused, to };
   });
   check();
   if (!ok.connected) { const e = new Error('typing stopped: target was replaced'); e.code = 'TARGET_REPLACED'; throw e; }
-  if (!ok.focused) throw new Error('typing stopped: target lost focus or was replaced');
+  if (!ok.focused) throw new Error(`typing stopped: the box lost focus to ${ok.to}`);
 }
 
 async function active(page) {
@@ -100,7 +110,8 @@ function patchTarget(proto, pageFor) {
   fills.set(proto, nativeFill);
   patched.add(proto);
 
-  for (const name of ['click', 'dblclick']) {
+  // hover too: it moves the same pointer, so the path a later click starts from is where the pointer really is
+  for (const name of ['click', 'dblclick', 'hover']) {
     const original = proto[name];
     proto[name] = async function (options = {}) {
       const page = await pageFor(this);
@@ -162,7 +173,11 @@ function patchTarget(proto, pageFor) {
             return nativeFill.call(this, full, opts(options));
           }
           const s = states.get(page);
-          if (name === 'fill') { await s.press('ControlOrMeta+a'); await guard(h); await s.press('Backspace'); }
+          // a person clears a box only when it holds text; select-all in an empty box can mean something else
+          // (a list widget reads it as "select every item")
+          if (name === 'fill' && await h.evaluate(e => (e.value ?? e.textContent ?? '') !== '')) {
+            await s.press('ControlOrMeta+a'); await guard(h); await s.press('Backspace');
+          }
           await type(page, text, h);
         } finally { if (own) await h.dispose(); }
       });

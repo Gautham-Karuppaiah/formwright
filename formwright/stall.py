@@ -62,7 +62,8 @@ def advance(state, event):
     goals = monitor.setdefault("goals", {})
     values = monitor.setdefault("values", {})
     outcomes = event.get("outcomes", [])
-    failed_values = {o.get("key") for o in outcomes if o["status"] in ("no", "unknown")}
+    # UNSURE asks for a check, not a redo: only NOT DONE is failure evidence
+    failed_values = {o.get("key") for o in outcomes if o["status"] == "no"}
     progress = before["scope"] != after["scope"]
     records = monitor.setdefault("record_states", [])
     if before.get("records") and before["records"] not in records:
@@ -99,7 +100,7 @@ def advance(state, event):
         monitor["general"] = _episode()
     if not event.get("mutation"):
         return None
-    failures = {o["key"] for o in outcomes if o.get("key") and o["status"] in ("no", "unknown")}
+    failures = {o["key"] for o in outcomes if o.get("key") and o["status"] == "no"}
     unattempted = {o.get("key") for o in outcomes if o["status"] == "not_attempted"}
     targets = set(before.get("targets") or []) - {None} - unattempted
     if event.get("error"):

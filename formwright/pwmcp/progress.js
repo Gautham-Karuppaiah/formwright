@@ -41,8 +41,9 @@ function inspect(root, targetOnly) {
     else if (e.matches('[type=range]')) value = e.value;
     else if (e.matches('button[aria-haspopup],[role=combobox]:not(input)') &&
              e.getAttribute('aria-expanded') === 'false' && e !== doc.activeElement) value = e.textContent.trim();
-    else if (!query(e) && e !== doc.activeElement && 'value' in e) value = e.value;
-    else if (e.matches('[contenteditable=true]') && e !== doc.activeElement) value = e.textContent;
+    // a box that is not a search holds what was typed, focused or not: typing key by key changes it each press
+    else if (!query(e) && 'value' in e) value = e.value;
+    else if (!query(e) && e.matches('[contenteditable=true]')) value = e.textContent;
     const display = e.matches('button[aria-haspopup],[role=combobox]:not(input)') ? e.textContent.trim() : null;
     const invalid = e.getAttribute('aria-invalid') === 'true' || (e.validity && !e.validity.valid);
     return { key: key(e), kind, value, display, invalid: !!invalid, nonempty: value !== null && value !== '' };

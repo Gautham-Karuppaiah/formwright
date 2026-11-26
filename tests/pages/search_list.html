@@ -1,0 +1,107 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Text boxes that keep the typed text while the answer is a pick from a long list</title>
+<!--
+Each question records what it would send in data-sent. The typed text alone sends nothing where a pick is wanted.
+  Field of Study: a box with a "Search" placeholder. Typing never filters: it shows the whole list from A, ten rows
+    at a time; scrolling to the list's end loads ten more a moment later. A click on an option sends it, shows it as
+    a chip in the question and empties the box. The box keeps whatever was typed.
+  Skill area: a plain text box, same long list drawn whole in a scrolling box (no loading), typing never filters.
+  Preferred name: a plain text box whose typed text is the answer; typing shows two names that both hold it. No
+    option fits alone: the box must end up holding the typed text.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 26px; width: 420px; }
+  input { width: 340px; font: inherit; padding: 4px; }
+  [role=listbox] { border: 1px solid #555; max-height: 160px; overflow-y: auto; }
+  [role=option] { padding: 5px 8px; cursor: pointer; }
+  .chip { display: inline-block; border: 1px solid #246; padding: 2px 6px; margin: 4px 0; }
+</style>
+<div id="form"></div>
+<script>
+  const form = document.getElementById('form');
+  const q = (label, html) => {
+    const d = document.createElement('div');
+    d.className = 'q'; d.dataset.sent = '';
+    const id = 'l' + form.children.length;
+    d.innerHTML = `<div id="${id}">${label}</div>` + html.replaceAll('LBL', id);
+    form.append(d);
+    return d;
+  };
+  const FIELDS = ['Accounting', 'Actuarial Science', 'Advertising', 'Aerospace Engineering', 'African Studies',
+    'Agricultural Engineering', 'Anthropology', 'Applied Mathematics', 'Architecture', 'Art History', 'Astronomy',
+    'Biochemistry', 'Biology', 'Biomedical Engineering', 'Botany', 'Business Administration', 'Chemical Engineering',
+    'Chemistry', 'Civil Engineering', 'Classics', 'Communications', 'Comparative Literature', 'Computer Engineering',
+    'Computer Science', 'Criminology', 'Dance', 'Data Science', 'Economics', 'Education', 'Electrical Engineering',
+    'English', 'Environmental Science', 'Finance', 'Geography', 'Geology', 'History', 'Journalism', 'Law',
+    'Linguistics', 'Marketing', 'Mathematics', 'Mechanical Engineering', 'Music', 'Nursing', 'Philosophy', 'Physics',
+    'Political Science', 'Psychology', 'Sociology', 'Statistics', 'Zoology'];
+  const makeList = (host, box) => {
+    let l = host.querySelector('[role=listbox]');
+    if (l) return l;
+    l = document.createElement('div');
+    l.setAttribute('role', 'listbox'); l.id = 'lb' + host.querySelector('div').id;
+    host.append(l);
+    box.setAttribute('aria-expanded', 'true'); box.setAttribute('aria-controls', l.id);
+    return l;
+  };
+  const addRows = (l, rows, onPick) => {
+    for (const t of rows) {
+      const o = document.createElement('div');
+      o.setAttribute('role', 'option'); o.textContent = t;
+      o.addEventListener('mousedown', e => e.preventDefault());
+      o.addEventListener('click', () => onPick(t));
+      l.append(o);
+    }
+  };
+  const close = (host, box) => { host.querySelector('[role=listbox]')?.remove(); box.setAttribute('aria-expanded', 'false'); };
+
+  // Field of Study: search box, whole list from A, loads ten more rows at the end of the list
+  {
+    const d = q('Field of Study', '<span class="chips"></span><input placeholder="Search" aria-labelledby="LBL">');
+    const box = d.querySelector('input');
+    const pick = t => { d.dataset.sent = t; d.querySelector('.chips').innerHTML = `<span class="chip">${t}</span>`; box.value = ''; close(d, box); };
+    const open = () => {
+      if (d.querySelector('[role=listbox]')) return;
+      const l = makeList(d, box);
+      let shown = 0, loading = false;
+      const more = () => { addRows(l, FIELDS.slice(shown, shown + 10), pick); shown += 10; };
+      more();
+      l.addEventListener('scroll', () => {
+        if (loading || shown >= FIELDS.length || l.scrollTop + l.clientHeight < l.scrollHeight - 4) return;
+        loading = true;
+        setTimeout(() => { more(); loading = false; }, 300);
+      });
+    };
+    box.addEventListener('input', open);
+    box.addEventListener('click', open);
+    box.addEventListener('keydown', e => { if (e.key === 'ArrowDown') open(); });
+    box.addEventListener('blur', () => setTimeout(() => close(d, box), 150));
+  }
+
+  // Skill area: plain box, whole list drawn at once in a scrolling box, typing never filters
+  {
+    const d = q('Skill area', '<span class="chips"></span><input aria-labelledby="LBL">');
+    const box = d.querySelector('input');
+    const pick = t => { d.dataset.sent = t; d.querySelector('.chips').innerHTML = `<span class="chip">${t}</span>`; box.value = ''; close(d, box); };
+    const open = () => { if (!d.querySelector('[role=listbox]')) addRows(makeList(d, box), FIELDS, pick); };
+    box.addEventListener('input', open);
+    box.addEventListener('click', open);
+    box.addEventListener('keydown', e => { if (e.key === 'ArrowDown') open(); });
+    box.addEventListener('blur', () => setTimeout(() => close(d, box), 150));
+  }
+
+  // Preferred name: the typed text is the answer; the suggestions only hint
+  {
+    const d = q('Preferred name', '<input aria-labelledby="LBL">');
+    const box = d.querySelector('input');
+    const pick = t => { box.value = t; d.dataset.sent = t; close(d, box); };
+    box.addEventListener('input', () => {
+      d.dataset.sent = box.value;
+      close(d, box);
+      if (box.value) addRows(makeList(d, box), ['Alex Menon', 'Alex Rao'], pick);
+    });
+    box.addEventListener('blur', () => setTimeout(() => close(d, box), 150));
+  }
+</script>

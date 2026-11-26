@@ -58,6 +58,40 @@ class StallBrowser(unittest.TestCase):
             events=[json.loads(line) for line in journal.read_text().splitlines()]
             self.assertEqual(len({e['after']['records'] for e in events if e.get('after')}),21)
 
+    def test_key_by_key_typing_into_a_plain_box_is_progress(self):
+        fixture = Fixture()
+        self.addCleanup(fixture.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, journal = root / 'control.json', root / 'progress.jsonl'
+            journal.touch()
+            control.update(path, model='haiku', generation=1, route=None, stall_mode='recover', stall_salt=secrets.token_hex(32))
+            argv = pwmcp.command('--headless', '--isolated', '--browser', 'chrome', '--output-dir', str(root / 'mcp'))
+            async def run():
+                from mcp import ClientSession
+                from mcp.client.stdio import StdioServerParameters, stdio_client
+                params = StdioServerParameters(command=argv[0], args=argv[1:], cwd=tmp,
+                    env={**os.environ, 'FORMWRIGHT_SESSION_CONTROL':str(path), 'FORMWRIGHT_PROGRESS_FILE':str(journal)})
+                async with stdio_client(params) as (r,w), ClientSession(r,w) as client:
+                    await client.initialize()
+                    response = await client.call_tool('browser_navigate', {'url':fixture.url().replace('/?', '/typing?')})
+                    text = '\n'.join(c.text for c in response.content if c.type=='text')
+                    saved = re.search(r'\[Snapshot\]\(([^)]+)\)', text)
+                    if saved:
+                        text += '\n' + (root / saved[1]).read_text()
+                    matched = re.search(r'textbox "Full name"[^\n]*?\[ref=([^\]]+)',text)
+                    self.assertIsNotNone(matched, text)
+                    self.assertFalse((await client.call_tool('browser_click', {'target':matched[1]})).is_error)
+                    stall.poll(path,journal)
+                    # A person typing one key at a time: every press changes the focused box.
+                    for key in 'Synthetic Applicant':
+                        response = await client.call_tool('browser_press_key', {'key':'Space' if key == ' ' else key})
+                        self.assertFalse(response.is_error)
+                        self.assertIsNone(stall.poll(path,journal))
+            asyncio.run(run())
+            self.assertFalse(json.loads(path.read_text()).get('route'))
+            self.assertNotIn('Synthetic', journal.read_text())
+
     def exercise(self, embedded=False):
         fixture = Fixture()
         self.addCleanup(fixture.close)

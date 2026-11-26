@@ -20,8 +20,13 @@ from patchright.sync_api import sync_playwright  # noqa: E402
 
 from formwright import bench  # noqa: E402
 
-sys.path.insert(0, os.path.expanduser("~/.local/share/jobs"))
-from jobstatus import stage, status  # noqa: E402
+try:  # progress for the local jobs band, when there is one
+    sys.path.insert(0, os.path.expanduser("~/.local/share/jobs"))
+    from jobstatus import stage, status  # noqa: E402
+except ImportError:
+    from contextlib import nullcontext as stage  # noqa: E731
+    def status(_):
+        pass
 
 PW = "Lotus2026Key"
 

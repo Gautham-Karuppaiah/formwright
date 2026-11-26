@@ -1,0 +1,86 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Search chips</title>
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 24px 0; width: 360px; }
+  .box { border: 1px solid #888; padding: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { background: #e4e8ee; padding: 2px 6px; border-radius: 3px; }
+  .box input { border: 0; outline: 0; flex: 1; min-width: 80px; font: inherit; }
+  .list { border: 1px solid #aaa; background: #fff; max-height: 220px; overflow: auto; }
+  .list [role=option] { padding: 4px 8px; cursor: pointer; }
+  .list [role=option]:hover { background: #def; }
+</style></head>
+<body>
+<!-- A box taking several picks: typing alone shows nothing, Enter asks the "server" and shows results a moment later,
+     a click on a result adds it as a chip and leaves the list open. Select-all in the empty box selects every list
+     item and moves the focus into the list. -->
+<div class="q" id="q-tools">
+  <div id="l-tools">Tools you use</div>
+  <div class="box" id="b-tools"><input id="tools" aria-labelledby="l-tools" placeholder="Search" enterkeyhint="search" autocomplete="off"></div>
+</div>
+
+<!-- The same box already holding a pick whose name starts with the answer's ("Javascript" for "Java"). -->
+<div class="q" id="q-skills">
+  <div id="l-skills">Skills</div>
+  <div class="box" id="b-skills"><span class="chip">JavaScript</span><input id="skills" aria-labelledby="l-skills" placeholder="Search" enterkeyhint="search" autocomplete="off"></div>
+</div>
+
+<!-- A box that drops the pick it made while it had the focus once the focus leaves it. -->
+<div class="q" id="q-certs">
+  <div id="l-certs">Certificates</div>
+  <div class="box" id="b-certs"><input id="certs" aria-labelledby="l-certs" placeholder="Search" enterkeyhint="search" autocomplete="off"></div>
+</div>
+
+<form id="f" class="q" onsubmit="event.preventDefault(); document.body.dataset.sent = +document.body.dataset.sent + 1;">
+  <div id="q-langs">
+    <div id="l-langs">Languages you speak</div>
+    <div class="box" id="b-langs"><input id="langs" aria-labelledby="l-langs" placeholder="Search" enterkeyhint="search" autocomplete="off"></div>
+  </div>
+  <button type="submit">Send application</button>
+</form>
+
+<script>
+document.body.dataset.sent = 0;
+const DATA = {
+  tools: ["Python (Programming Language)", "Python IDLE", "Maya Python", "Python Frameworks", "Python Numpy",
+          "Programming Languages", "SQL Database Queries", "Structured Query Language (SQL)", "SQLite", "Docker",
+          "Docker Compose", "React.js", "React Native", "Git", "GitHub Actions"],
+  skills: ["Java", "JavaScript", "Java EE", "Javanese"],
+  certs: ["AWS Cloud Practitioner", "AWS Solutions Architect", "Azure Fundamentals"],
+  langs: ["English", "English (Business)", "Tamil", "Hindi", "French"],
+};
+function widget(id) {
+  const input = document.getElementById(id), box = document.getElementById('b-' + id);
+  const list = document.createElement('div');
+  list.className = 'list'; list.setAttribute('role', 'listbox'); list.tabIndex = -1; list.hidden = true;
+  box.after(list);
+  const show = items => {
+    list.replaceChildren(...(items.length ? items : ['No Items.']).map(t => {
+      const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = t;
+      if (items.length) o.onclick = () => {
+        const c = document.createElement('span'); c.className = 'chip'; c.textContent = t; box.insertBefore(c, input);
+      };
+      return o;
+    }));
+    list.hidden = false;
+  };
+  input.addEventListener('focus', () => show([]));
+  input.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && input.value === '') {
+      e.preventDefault(); list.querySelectorAll('[role=option]').forEach(o => o.setAttribute('aria-selected', 'true'));
+      list.focus();
+    }
+    if (e.key === 'Enter' && !input.form) {
+      const q = input.value.trim().toLowerCase();
+      setTimeout(() => show(DATA[id].filter(t => t.toLowerCase().includes(q))), 700);
+    }
+    if (e.key === 'Escape') list.hidden = true;
+  });
+  list.addEventListener('keydown', e => { if (e.key === 'Escape') list.hidden = true; });
+  if (id === 'certs') for (const x of [box, list]) x.addEventListener('focusout', e => {
+    if (!e.relatedTarget || !(box.contains(e.relatedTarget) || list.contains(e.relatedTarget))) box.querySelectorAll('.chip').forEach(c => c.remove());
+  });
+}
+widget('tools'); widget('skills'); widget('certs'); widget('langs');
+</script>
+</body></html>

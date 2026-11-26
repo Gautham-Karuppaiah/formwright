@@ -12,8 +12,16 @@ import sys
 import tempfile
 import threading
 
-sys.path.insert(0, os.path.expanduser("~/.local/share/jobs"))
-from jobstatus import result, status, track  # noqa: E402
+try:  # progress for the local jobs band, when there is one
+    sys.path.insert(0, os.path.expanduser("~/.local/share/jobs"))
+    from jobstatus import result, status, track  # noqa: E402
+except ImportError:
+    def result(*_a, **_k):
+        pass
+    def status(_):
+        pass
+    def track(items, _what=None):
+        return items
 
 PAGES = os.path.join(os.path.dirname(__file__), "pages")
 

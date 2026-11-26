@@ -9,8 +9,12 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(__file__))
-sys.path.insert(0, os.path.expanduser("~/.local/share/jobs"))
-from jobstatus import status  # noqa: E402
+try:  # progress for the local jobs band, when there is one
+    sys.path.insert(0, os.path.expanduser("~/.local/share/jobs"))
+    from jobstatus import status  # noqa: E402
+except ImportError:
+    def status(_):
+        pass
 from probe_tree_gaps import serve  # noqa: E402
 from test_fill import session  # noqa: E402
 

@@ -89,8 +89,9 @@ class Sessions(unittest.TestCase):
         self.assertEqual(r["state"], "needs_user")
         self.assertEqual(r["recovery_stop"], "Sonnet could not finish")
 
-    def test_uncertain_delivery_wins_over_claimed_success(self):
-        r = self.run_case([{"state": "submitted", "usd": .1}], route=lambda r, m: (None, "Delivery uncertain"))
+    def test_a_controller_stop_wins_over_claimed_success(self):
+        # what a stop means for delivery is the caller's decision, made after the run from its own records
+        r = self.run_case([{"state": "submitted", "usd": .1}], route=lambda r, m: (None, "Applicant decision is still pending"))
         self.assertEqual(r["state"], "needs_user")
         self.assertEqual(len(self.calls), 1)
 

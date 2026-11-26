@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Consent boxes whose labels hold links</title>
+<!--
+Boxes that can't be clicked themselves (a drawn box covers each), so only their labels can tick them.
+  Notice: the label is a few words and a long link; a click on the link opens a notice and does not tick the box.
+  Terms: the label is nothing but a link; there is no part of it that ticks the box without opening the link.
+body data-opened counts links opened.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .row { margin: 0 0 24px; position: relative; width: 640px; }
+  input[type=checkbox] { position: absolute; left: 2px; top: 2px; margin: 0; }
+  .skin { position: absolute; left: 0; top: 0; width: 18px; height: 18px; background: #246; }
+  label { display: block; padding-left: 26px; }
+  a { display: inline-block; width: 560px; }
+  [role=dialog] { position: fixed; top: 20px; right: 20px; border: 2px solid #333; background: #fff; padding: 12px; }
+</style>
+<body data-opened="0">
+<div class="row"><label><input type="checkbox" id="notice"><span class="skin"></span> I agree <a href="#n">to the Privacy Notice, the Terms of Use and the Cookie Policy</a></label></div>
+<div class="row"><label><input type="checkbox" id="terms"><span class="skin"></span><a href="#t">Terms of Use and Conditions of Application</a></label></div>
+<script>
+  for (const a of document.querySelectorAll('a')) a.addEventListener('click', e => {
+    e.preventDefault();
+    document.body.dataset.opened = String(+document.body.dataset.opened + 1);
+    const d = document.createElement('div'); d.setAttribute('role', 'dialog'); d.textContent = a.textContent + ' text';
+    const c = document.createElement('button'); c.textContent = 'Close'; c.onclick = () => d.remove(); d.append(c);
+    document.body.append(d);
+  });
+</script>

@@ -31,11 +31,21 @@ class Stall(unittest.TestCase):
         warnings = []
         for i in range(1, 11):
             e = event(i, tool=["formwright_fill", "browser_type", "browser_click"][i % 3],
-                      outcomes=[{"key": "field", "status": "unknown"}])
+                      outcomes=[{"key": "field", "status": "no"}])
             warnings.append(stall.advance(self.state, e))
             self.assertEqual(bool(self.state.get("route")), i == 10)
         self.assertEqual([i + 1 for i, w in enumerate(warnings) if w], [6])
         self.assertEqual(self.state["route"], "stall")
+
+    def test_unsure_fill_is_no_failure_and_does_not_hide_a_changed_value(self):
+        # UNSURE asks the model to check the field, not to redo it: no failure evidence, and the page's own
+        # changed value still counts.
+        for i in range(1, 13):
+            stall.advance(self.state, event(i, tool="formwright_fill", after=observation(value=f"typed-{i}"),
+                                            outcomes=[{"key": "field", "status": "unknown"}]))
+        self.assertNotIn("field", self.state["stall"]["goals"])
+        self.assertFalse(self.state["stall"]["general"]["warned"])
+        self.assertFalse(self.state.get("route"))
 
     def test_alternating_input_cycles_trigger_without_explicit_fill_failure(self):
         for i in range(1, 17):

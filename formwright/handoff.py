@@ -172,5 +172,5 @@ if __name__ == "__main__":
         print(json.dumps({"continue": False, "stopReason": "controller handover requested; stop browser actions now"}))
     elif warning:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": payload.get("hook_event_name", "PostToolUse"), "additionalContext": warning}}))
-    elif not any(control.get(k) for k in ("send_pending", "approval_pending", "uncertain_delivery", "applicant_pending")) and last_request_tokens(os.environ["FORMWRIGHT_SPLIT_STREAM"]) >= int(os.environ["FORMWRIGHT_SPLIT_TOKENS"]):
+    elif not any(control.get(k) for k in ("send_pending", "approval_pending", "delivery_uncertain", "applicant_pending")) and last_request_tokens(os.environ["FORMWRIGHT_SPLIT_STREAM"]) >= int(os.environ["FORMWRIGHT_SPLIT_TOKENS"]):
         print(json.dumps({"continue": False, "stopReason": "history limit reached: the run goes on in a new session"}))

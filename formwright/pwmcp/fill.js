@@ -15,7 +15,10 @@ const ACTION_MS = 3000;     // Playwright's wait for one action (visible, enable
 const FIELD_MS = +process.env.FORMWRIGHT_FILL_FIELD_MS || 25000;   // one field, all its steps: past this it stops acting
 const TYPE_MS = human.on ? FIELD_MS : ACTION_MS;   // typing key by key takes longer than one action
 const EVAL_MS = 4000;       // one call into the page
-const LIST_MS = 6000;       // trying a box that dropped its text as a list: open, look, pick
+const BUSY_MS = 8000;       // a list that says it is loading: waited for this much longer than a step's own wait
+const LIST_MS = 12000;      // trying a box that dropped its text as a list: open, look, pick
+// FORMWRIGHT_PROBE=0: only the moves each kind had before (no telling-word search, arrow walk, hover, read-only boxes)
+const PROBE = process.env.FORMWRIGHT_PROBE !== '0';
 
 // ---- page-side helpers (run in the element's own frame) ----
 
@@ -437,6 +440,7 @@ class Field {
   constructor(tab, h, info, refind, ctl) {
     this.tab = tab; this.page = tab.page; this._h = h; this.info = info; this.did = []; this.refind = refind;
     this.ctl = ctl || {};
+    this.ctl.did = this.did;             // what it tried so far, for a reply when the field runs out of time
   }
   // a field out of time stops acting: every page call checks this, so no loop keeps going behind later calls
   alive() { if (this.ctl.stopped) throw new Error('stopped: out of time'); }
@@ -556,22 +560,52 @@ class Field {
       a.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 60)).catch(() => '');
     return { h, label };
   }
+  // every element on the field's page now, to tell what a move made appear from what was there
+  async all() {
+    this.alive();
+    return (await this.el()).evaluateHandle(e => [...e.ownerDocument.querySelectorAll('*')]);
+  }
+  // after a move: the one element not among `old`, shown, reading exactly `want`, that is no link or submit
+  // button. { el, text }; false when new things appeared but none (or several) read it; null when nothing appeared.
+  async newText(old, want) {
+    const r = await (await this.el()).evaluateHandle((e, [old, want]) => {
+      const n = t => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const vis = x => !!(x.offsetParent || x.getClientRects().length);
+      const was = new Set(old);
+      const fresh = [...e.ownerDocument.querySelectorAll('body *')].filter(x => !was.has(x) && vis(x));
+      if (!fresh.length) return null;
+      const hits = fresh.filter(x => n(x.innerText) === n(want) && ![...x.children].some(c => n(c.innerText) === n(want)) &&
+        !x.closest('a[href],button[type=submit],input[type=submit]') &&
+        !(x.closest('button') && x.closest('button').form && !x.closest('button').hasAttribute('type')));
+      return hits.length === 1 ? hits[0] : false;
+    }, [old, want]).catch(() => null);
+    const el = r?.asElement();
+    if (!el) { const v = await r?.jsonValue().catch(() => null); return v === false ? false : null; }
+    return { el, text: await el.evaluate(x => x.innerText.replace(/\s+/g, ' ').trim()).catch(() => String(want)) };
+  }
   async key(k) { await this.step(); await this.guard(); await this.page.keyboard.press(k); }
   async type(text) { for (const ch of text) { await this.guard(); await this.page.keyboard.type(ch); await sleep(20); } }
   // Escape closes whatever holds the focus: a dialog, a whole form. Pressed only while this field's own list is
   // showing (it says it is expanded, its named list has options, or options appeared since `before`) and the focus
-  // is in this field or in an option list, so it can only close this field's list. true when pressed.
+  // is in this field or in an option list, so it can only close this field's list. Never inside a modal dialog the
+  // page draws: a list that lets Escape go on closes the dialog and what it holds; the list is left to close when
+  // the field is left. true when pressed.
   async escape(before) {
     const box = await this.ev(e => {
       const a = e.getRootNode().activeElement || document.activeElement;
       const b = e.matches('input,[role=combobox],button') ? e : (e.querySelector('input,[role=combobox]') || e);
       const focus = !!a && a !== document.body && a !== document.documentElement &&
         (e === a || e.contains(a) || !!a.closest('[role=listbox],[role=menu],[role=tree],[role=grid]'));
-      return { focus, expanded: b.getAttribute('aria-expanded') === 'true' };
+      return { focus, expanded: b.getAttribute('aria-expanded') === 'true', modal: !!a?.closest?.('[aria-modal=true],dialog[open]') };
     }).catch(() => ({}));
     if (!box.focus) return false;
     const l = box.expanded ? null : await this.list(before);
     if (l && !(l.texts.length && (l.own || before))) return false;
+    if (box.modal) {
+      if (!this.keptOpen) this.did.push('did not press Escape to close the list: the focus is in a dialog, which Escape would close');
+      this.keptOpen = true;
+      return false;
+    }
     await this.key('Escape');
     return true;
   }
@@ -582,16 +616,30 @@ class Field {
       throw new Error(`the page marks ${JSON.stringify(await el.evaluate(e => (e.innerText || e.getAttribute('aria-label') || e.tagName).replace(/\s+/g, ' ').trim().slice(0, 60)).catch(() => 'it'))} disabled; not clicked`);
     // only a person's click: on screen, on top, enabled; never a click fired from a page script
     try { await el.click({ timeout: ACTION_MS }); return 'click'; }
-    catch (e) { throw new Error(`can't be clicked on screen (${shortWhy(e)}); not clicked`); }
+    catch (e) { dbg('click failed:', String(e.message || e).replace(/\s+/g, ' ').slice(0, 1500)); throw new Error(`can't be clicked on screen (${shortWhy(e)}); not clicked`); }
+  }
+  // The field or its list says it is still loading (aria-busy): what it shows may be the last search's results.
+  async busy() {
+    return !!await this.ev(e => {
+      const b = e.matches('input,[role=combobox],button') ? e : (e.querySelector('input,[role=combobox]') || e);
+      const ids = ['aria-controls', 'aria-owns'].flatMap(a => (b.getAttribute(a) || '').split(/\s+/)).filter(Boolean);
+      return [e, b, ...ids.map(i => document.getElementById(i))].some(x => x?.getAttribute('aria-busy') === 'true');
+    }).catch(() => false);
+  }
+  // waiting on a busy field: up to BUSY_MS past a step's own wait, never into the field's last few seconds
+  mayWait(t0, ms) {
+    const fieldEnd = this.ctl.start ? this.ctl.start + FIELD_MS - 4000 : Infinity;
+    return Date.now() < Math.min(t0 + ms + BUSY_MS, fieldEnd) && !(this.until && Date.now() > this.until);
   }
   async poll(before, want, ms = 4000) {
     const t0 = Date.now(); let last = null, same = 0, items = [];
-    while (Date.now() - t0 < ms && !(this.until && Date.now() > this.until)) {
+    while (!(this.until && Date.now() > this.until)) {
+      if (Date.now() - t0 >= ms && !(this.mayWait(t0, ms) && await this.busy())) break;
       await sleep(250);
       items = await this.items(before);
       if (items.length && match(want, items).pick) break;
       same = items.length && JSON.stringify(items) === last ? same + 1 : 0;
-      if (same >= 2) break;
+      if (same >= 2 && !(this.mayWait(t0, ms) && await this.busy())) break;
       last = JSON.stringify(items);
     }
     return items;
@@ -607,6 +655,7 @@ class Field {
       await this.clickEl(await this.target());
       items = await this.poll(before, null, 2000);
     }
+    if (this.rebase) await this.rebase();
     return items;
   }
   async clear() {
@@ -701,7 +750,8 @@ function fromTree(n, question, facts, x) {
         const chips = nodesIn(q, k => k.role === 'listbox').flatMap(chosen);
         if (chips.length) rb.selected = chips.map(t => ({ text: t, how: 'aria' }));
       }
-      rb.display = minus(textIn(q, k => NOT_ANSWER.includes(k.role) || k.name === n.name), x.label, n.name);
+      // the field's own hint and error message (aria-describedby, aria-errormessage) describe it; they are not its answer
+      rb.display = minus(textIn(q, k => NOT_ANSWER.includes(k.role) || k.name === n.name), x.label, n.name, facts.description, facts.error);
     }
   } else if (role === 'combobox' || role === 'button' || facts.haspopup) {
     // a button-like dropdown shows its choice as its own text (its name, when the text is the name)
@@ -801,9 +851,10 @@ async function fillText(f, value) {
     f.did.push(`${JSON.stringify(value)} is not one of the box's ${sugg.length} suggestions (${sugg.slice(0, 15).map(x => JSON.stringify(x)).join(', ')}${sugg.length > 15 ? ', ...' : ''})`);
   const pops = await f.items(before);
   // a list opened by typing is reported; whether the typed text counted shows when the box is left (it keeps it or not)
-  let doubt = null;
+  let doubt = null, unpicked = false, picked = false, searchPick = null, offered = false;
   if (pops.length) {
     const m = match(value, pops);
+    offered = m.close.length > 0 || !!m.pick;
     const twice = (await f.list(before)).twice || {};
     if (m.pick && m.exact && twice[m.pick]) {
       f.did.push(`typing opened a list where ${shownTwice(m.pick, twice[m.pick])}`);
@@ -812,7 +863,7 @@ async function fillText(f, value) {
       await f.settle();
     } else if (m.pick && m.exact) {
       const el = await f.evh(ITEMS, { mark: m.pick, before });
-      if (el) { await f.clickEl(el); f.did.push(`picked the suggestion ${JSON.stringify(m.pick)}`); await f.settle(); }
+      if (el) { await f.clickEl(el); f.did.push(`picked the suggestion ${JSON.stringify(m.pick)}`); picked = true; await f.settle(); }
     } else {
       // the page offered choices holding the answer and none was taken: a box that keeps the typed text may still
       // want a pick. A list unrelated to the text (a calendar's days) is only reported.
@@ -821,17 +872,84 @@ async function fillText(f, value) {
       f.did.push(`typing opened a list of ${pops.length} options, none of them the answer (${pops.slice(0, 8).map(o => JSON.stringify(o)).join(', ')}${pops.length > 8 ? ', ...' : ''}); ` +
                  'closed it' + (like ? '; the page may want one of them picked rather than the typed text' : ''));
       if (like) doubt = 'offered';
+      unpicked = true;
       await f.settle();
     }
   }
-  if (f.info.search) { f.did.push('the box calls itself a search box, so what it holds may only be a search'); doubt = doubt || 'search'; }
+  // a search box runs its search on Enter, as a person would press it; an exact result is taken, others are named.
+  // Only outside a form: there Enter can send the whole form.
+  // A list that typing already filled with related options is not waiting for a search.
+  if (f.info.search && !picked && !offered && !secret.isSecret && !(await f.ev(e => !!e.form).catch(() => true))) {
+    await (await f.target()).press('Enter', { timeout: ACTION_MS });
+    // a search often asks the server: wait for results to replace what the list showed before Enter
+    const shown = String(await f.items(before));
+    let found = [];
+    for (const t0 = Date.now(); Date.now() < t0 + 4000 || (f.mayWait(t0, 4000) && await f.busy());) {
+      await f.settle(300, 1500);
+      found = await f.items(before);
+      if (found.length && String(found) !== shown && !(f.mayWait(t0, 4000) && await f.busy())) break;
+    }
+    const m = match(value, found);
+    const el = m.pick && m.exact ? await f.evh(ITEMS, { mark: m.pick, before }) : null;
+    if (el) {
+      // proof: the question shows the picked text as a whole item once more than before the click (a box's own
+      // text and options still on offer are not part of it; a chip whose name only starts with it is another item)
+      const had = await shownIn(f.q, m.pick);
+      await f.clickEl(el);
+      await f.settle();
+      if (had != null && await shownIn(f.q, m.pick) > had) {
+        f.did.push(`pressed Enter to search; picked the result ${JSON.stringify(m.pick)}, now shown in the question`);
+        picked = true; unpicked = false; doubt = null; searchPick = { pick: m.pick, had };
+        await f.escape(before);    // a box taking several picks keeps its list open; done with it, close it
+        await f.settle();
+      } else f.did.push(`pressed Enter to search; clicked the result ${JSON.stringify(m.pick)}, but the question does not show it taken`);
+    }
+    else if (found.length) {
+      f.did.push(`pressed Enter to search; ${found.length} results, none exactly the answer (${found.slice(0, 15).map(o => JSON.stringify(o)).join(', ')}${found.length > 15 ? ', ...' : ''}); to take one, give its text exactly`);
+      await f.escape(before);
+      await f.settle();
+    } else f.did.push('pressed Enter to search; no results showed');
+  }
+  if (f.info.search && !picked) { f.did.push('the box calls itself a search box, so what it holds may only be a search'); doubt = doubt || 'search'; unpicked = true; }
+  // a search pick is proven again at every reading: the question must still show it as one more item than before
+  const look = async () => {
+    const rb = await f.read();
+    if (searchPick) rb.pickShown = await shownIn(f.q, searchPick.pick);
+    return rb;
+  };
   const check = rb => {
     if (secret.isSecret) return rb.value ? (doubt ? 'unknown' : 'yes') : 'no';
+    if (searchPick) return rb.pickShown != null && rb.pickShown > searchPick.had ? 'yes' : 'unknown';
     const v = textAgrees(rb, value);
     return v === 'yes' && doubt ? 'unknown' : v;
   };
-  const rb = await f.read();
-  return { verdict: check(rb), rb, check, secret: secret.isSecret };
+  const rb = await look();
+  // unpicked: typing showed a list (or the box is a search) and no option was taken; the text alone may not count
+  return { verdict: check(rb), rb, check, secret: secret.isSecret, unpicked,
+           ...(searchPick ? { reread: async () => {
+             const r = await look(), v = check(r);
+             if (v !== 'yes' && !searchPick.gone) { searchPick.gone = true; f.did.push(`the question no longer shows ${JSON.stringify(searchPick.pick)} as picked`); }
+             return { rb: r, verdict: v };
+           } } : {}) };
+}
+
+// How many times the question shows `text` as a whole item (word-bounded, so "Java" is not counted in "JavaScript"),
+// leaving out options still on offer in it; null when there is no question to read. Each shown piece of text counts
+// apart, so two items drawn side by side don't run together.
+async function shownIn(q, text) {
+  if (!q) return null;
+  return q.evaluate((q, text) => {
+    const n = t => (t || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim();
+    const w = n(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!w) return 0;
+    const vis = e => e.checkVisibility ? e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : !!(e.offsetParent || e.getClientRects().length);
+    const parts = [];
+    for (const walk = document.createTreeWalker(q, NodeFilter.SHOW_TEXT); walk.nextNode();) {
+      const p = walk.currentNode.parentElement;
+      if (p && vis(p) && !p.closest('[role=option]:not([aria-selected=true])')) parts.push(walk.currentNode.nodeValue);
+    }
+    return (n(parts.join(' ')).match(new RegExp(`(?<![a-z0-9])${w}(?![a-z0-9])`, 'g')) || []).length;
+  }, text).catch(() => null);
 }
 
 // One part of a segmented date: such widgets keep their own cursor, move it only on a
@@ -936,7 +1054,28 @@ async function clickLabel(f, el) {
     const r = l.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(l).visibility !== 'hidden';
   }) || null).catch(() => null))?.asElement();
   if (!lab) return false;
-  try { await lab.click({ timeout: ACTION_MS }); } catch { return false; }
+  // A label may hold links or buttons (a notice, terms): a click on them opens those, not the box. The click goes to
+  // a point of the label's own text that nothing else covers; a label with no such point is not clicked.
+  await lab.scrollIntoViewIfNeeded({ timeout: ACTION_MS }).catch(() => {});
+  const at = await lab.evaluate(l => {
+    const OTHER = 'a,button,[role=link],[role=button],select,textarea,input:not([type=checkbox]):not([type=radio])';
+    const R = l.getBoundingClientRect();
+    const w = document.createTreeWalker(l, NodeFilter.SHOW_TEXT);
+    for (let n; (n = w.nextNode());) {
+      const o = n.parentElement.closest(OTHER);
+      if (!n.textContent.trim() || (o && l.contains(o))) continue;
+      const r = document.createRange(); r.selectNodeContents(n);
+      for (const b of r.getClientRects()) {
+        if (b.width < 2 || b.height < 2) continue;
+        const x = b.left + Math.min(b.width / 2, 8), y = b.top + b.height / 2;
+        const hit = document.elementFromPoint(x, y), ho = hit && hit.closest(OTHER);
+        if (hit && l.contains(hit) && !(ho && l.contains(ho))) return { x: x - R.left, y: y - R.top };
+      }
+    }
+    return null;
+  }).catch(() => null);
+  if (!at) { f.did.push('its label holds only links or buttons where it can be clicked; not clicked'); return false; }
+  try { await lab.click({ timeout: ACTION_MS, position: at }); } catch { return false; }
   await f.settle();
   return true;
 }
@@ -1126,6 +1265,10 @@ async function fillSlider(f, value) {
 
 // A custom dropdown: type to search when it takes text (all but the last character, so a box that then holds the
 // whole option shows the widget wrote it), else open its list; pick the option that is the answer; read back.
+// the options a step showed, by name (the first n), so a reply cut off at any step still says what was on offer
+const seen = (xs, n = 12) => !xs.length ? 'no options' :
+  `${xs.length} option${xs.length === 1 ? '' : 's'} (${xs.slice(0, n).map(x => JSON.stringify(x)).join(', ')}${xs.length > n ? ', ...' : ''})`;
+
 async function chooseOne(f, want) {
   // an answer that may name its heading ("Heading › option"): searched for by the option's own text
   const cut = String(want).match(/^(.*?\S)\s*[›>]\s*(\S.*)$/);
@@ -1146,19 +1289,42 @@ async function chooseOne(f, want) {
       await f.type(typed);
       items = await f.poll(before, want);
       listed = items.length > 0;
-      f.did.push(`typed ${JSON.stringify(typed)}: ${items.length} option${items.length === 1 ? '' : 's'}`);
+      f.did.push(`typed ${JSON.stringify(typed)}: ${seen(items)}`);
+    }
+    // the search found nothing that fits: search again by the answer's most telling word, as a person would
+    // (its longer words first, a few at most)
+    const words = PROBE && w.split(/\s+/).length > 1 ? [...new Set(w.split(/\s+/))].filter(x => x.length >= 4).sort((a, b) => b.length - a.length).slice(0, 3) : [];
+    for (const word of words) {
+      if (fits(items) || (f.until && Date.now() > f.until)) break;
+      await f.clear();
+      await f.type(word);
+      const got = await f.poll(before, want);
+      f.did.push(`typed ${JSON.stringify(word)}: ${seen(got)}`);
+      listed = listed || got.length > 0;
+      if (fits(got)) { items = got; typed = word; }
     }
     if (!fits(items)) {
       await f.clear();
       typed = null;
       items = await f.open(before);
       listed = listed || items.length > 0;
-      f.did.push(`opened the whole list: ${items.length} options`);
+      f.did.push(`opened the whole list: ${seen(items)}`);
     }
   } else {
     const boxes = await f.boxes();
+    const all = PROBE ? await f.all() : null;
     items = await f.open(before);
-    f.did.push(`opened its list: ${items.length} options`);
+    f.did.push(`opened its list: ${seen(items)}`);
+    // what opened marks no options: the one new thing on the page that reads exactly the answer, if any, is clicked
+    // (never a link or a submit button); proven like any pick, by what the field shows once it is left
+    const plain = PROBE && !items.length ? await f.newText(all, named ? named.item : want) : null;
+    if (plain) {
+      await f.clickEl(plain.el);
+      await f.settle();
+      f.did.push(`what opened marks no options; clicked ${JSON.stringify(plain.text)} in it`);
+      return { pick: plain.text, typed: null, listed: true };
+    }
+    if (plain === false) f.did.push('what opened marks no options and no new item reads the answer');
     // Opening it drew no list but put the focus in a text box that was not on the page before: the list's own search
     // box. Typed there like the field's own box (keys only while the focus stays in it; never Enter).
     const search = !items.length && await f.newFocus(boxes);
@@ -1178,21 +1344,56 @@ async function chooseOne(f, want) {
     }
   }
   listed = listed || items.length > 0;
-  for (let i = 0; !fits(items) && items.length && i < 30; i++) {          // long lists that draw only rows in view
-    if (!await f.ev(SCROLL, false).catch(() => false)) break;
+  // long lists that draw only the rows in view, or load more rows once scrolled to their end: scrolled down until
+  // the answer shows or a scroll moves nothing and no new rows come within a second
+  const grow = async () => { let n = 0; for (const x of await f.items(before)) if (!items.includes(x)) { items.push(x); n++; } return n; };
+  let scrolled = 0;
+  for (let i = 0; !fits(items) && items.length && i < 60 && !(f.until && Date.now() > f.until); i++) {
+    const moved = await f.ev(SCROLL, false).catch(() => false);
     await sleep(200);
-    for (const x of await f.items(before)) if (!items.includes(x)) items.push(x);
+    let n = await grow();
+    for (let w = 0; !moved && !n && w < 4; w++) { await sleep(250); n = await grow(); }
+    if (!moved && !n) break;
+    scrolled++;
   }
-  // "Item › option" where Item is one of the options shown: an item that holds more items; open it and look there
+  const timeUp = f.until && Date.now() > f.until && !fits(items);
+  if (scrolled || timeUp) f.did.push(`scrolled the list: ${items.length} options in all${timeUp ? ', stopped by time before its end' : ''}: ${seen(items, 25)}`);
+  // a list that would not scroll: the arrow keys walk it, and lists that draw only the rows near the active one
+  // draw more as it moves. Keys only while the focus is in this field or its list; stops once no new row comes.
+  if (PROBE && !fits(items) && items.length && !scrolled) {
+    let walked = 0, idle = 0;
+    for (let i = 0; i < 80 && idle < 6 && !fits(items) && !(f.until && Date.now() > f.until); i++) {
+      await f.key('ArrowDown');
+      await sleep(60);
+      const n = await grow();
+      walked += n; idle = n ? 0 : idle + 1;
+    }
+    if (walked) f.did.push(`walked the list with the arrow keys: ${items.length} options in all: ${seen(items, 25)}`);
+  }
+  // "Item › option" where Item is one of the options shown: an item that holds more items. Hovered first (a click
+  // may choose the item itself), clicked only when hovering showed nothing new.
+  let hovered = null;
   if (!fits(items) && named) {
     const hm = match(named.head, items);
     const el = hm.pick && hm.exact ? await f.evh(ITEMS, { mark: hm.pick, before }) : null;
     if (el) {
       const shown = items.slice();
-      await f.clickEl(el);
-      await f.settle();
-      items = (await f.poll(before, named.item)).filter(x => !shown.includes(x) || norm(x) === norm(named.item));
-      f.did.push(`opened ${JSON.stringify(hm.pick)}: ${items.length} option${items.length === 1 ? '' : 's'}`);
+      const fresh = xs => xs.filter(x => !shown.includes(x) || norm(x) === norm(named.item));
+      let how = 'opened';
+      if (PROBE) {
+        await f.step();
+        await el.hover({ timeout: ACTION_MS }).catch(() => {});
+        items = fresh(await f.poll(before, named.item, 1500));
+        how = 'hovered';
+        if (items.length) hovered = el;
+      }
+      if (!PROBE || !items.length) {
+        await f.clickEl(el);
+        await f.settle();
+        items = fresh(await f.poll(before, named.item));
+        how = 'opened';
+      }
+      f.did.push(`${how} ${JSON.stringify(hm.pick)}: ${seen(items)}`);
     }
   }
   let m = whole(items), head = null;
@@ -1230,6 +1431,20 @@ async function chooseOne(f, want) {
     }
   }
   if (!el) { f.did.push(`option ${JSON.stringify(m.pick)} went away before it could be clicked`); return { pick: null, typed }; }
+  if (hovered) {
+    // shown only while the item holding it is hovered: brought into view first, so the click scrolls nothing and the
+    // pointer can't land on another item on its way; then the holder is hovered again
+    await el.scrollIntoViewIfNeeded({ timeout: ACTION_MS }).catch(() => {});
+    await hovered.hover({ timeout: ACTION_MS }).catch(() => {});
+    await sleep(100);
+  }
+  // already chosen in a list taking several picks: a click there undoes the choice, so it is not clicked
+  if (await el.evaluate(o => (o.getAttribute('aria-selected') === 'true' || o.getAttribute('aria-checked') === 'true' ||
+      !!o.querySelector('input[type=checkbox]:checked')) &&
+      !!(o.closest('[aria-multiselectable=true]') || o.getAttribute('role') === 'menuitemcheckbox' || o.querySelector('input[type=checkbox]'))).catch(() => false)) {
+    f.did.push(`${JSON.stringify(head ? `${head} › ${m.pick}` : m.pick)} is already chosen in the list; not clicked (a click would undo it)`);
+    return { pick: m.pick, typed, head };
+  }
   await f.clickEl(el);
   f.did.push(`picked ${JSON.stringify(head ? `${head} › ${m.pick}` : m.pick)}${m.exact ? '' : ' (closest option)'}`);
   await f.settle();
@@ -1295,6 +1510,34 @@ async function byLabel(page, labels) {
     }
   }
   return null;
+}
+
+// Probing a field (trying moves until it shows the answer) is bounded in time and stops at once when the page
+// went elsewhere or changed outside this field and the list it opened. Returns the page as it was before.
+async function watchFor(f, tab, h, peers, rb0, before) {
+  const base = await pageState(tab.page, h, peers);
+  let now = base;
+  const url0 = tab.page.url();
+  const went = () => { if (tab.page.url() !== url0) throw new Error(`the page went to ${tab.page.url().slice(0, 120)}`); };
+  f.watch = async () => {
+    went();
+    const fx = changes(now, await pageState(tab.page, h, peers), rb0.errors || []);
+    const other = fx.out.filter(p => !p.startsWith('a list of options is open'));
+    if (other.length) throw new Error(`the page changed elsewhere: ${other.join('; ')}`);
+  };
+  // right after the field itself was opened: what appeared (a list, a dialog, the boxes in it) is what it opened,
+  // and later moves may act there; a field elsewhere that changed its value or went away still stops it
+  f.rebase = async () => {
+    went();
+    const next = await pageState(tab.page, h, peers);
+    const bad = changes(now, next, rb0.errors || []).out.filter(p => /^(fields went away|other fields changed)/.test(p));
+    if (bad.length) throw new Error(`opening it changed the page elsewhere: ${bad.join('; ')}`);
+    now = next;
+  };
+  // out of the field's own time, leaving enough to close what it opened, read the field and reply
+  f.until = Math.min(Date.now() + LIST_MS, (f.ctl.start || Date.now()) + FIELD_MS - 6000);
+  f.carry = base.options.filter(o => !before.options.includes(o));
+  return base;
 }
 
 async function fillOne(tab, field, ctl, pre) {
@@ -1369,6 +1612,17 @@ async function fillOne(tab, field, ctl, pre) {
       f.did.push('no file input belongs to this control (it may make one when clicked); touched nothing: ' +
                  'click it, then give the file to browser_file_upload');
       out = { verdict: 'no', rb: { value: '', checked: null }, reread: async () => ({ verdict: 'no', rb: { value: '', checked: null } }) };
+    } else if (info.readonly && PROBE && String(value).trim()) {
+      // a read-only box takes no typing; a person clicks it and picks the answer in what opens. Bounded and watched
+      // like any probe: anything else on the page changing stops it.
+      f.did.push(`a read-only box${info.pop ? ` that says a click opens a ${info.pop}` : ''}; opened it to pick the answer`);
+      f.info = { ...info, typeable: false };
+      await watchFor(f, tab, h, peers, rb0, before);
+      out = await fillChoice(f, value).catch(e => {
+        f.did.push(`stopped: ${String(e.message || e).split('\n')[0].slice(0, 200)}`);
+        return { verdict: 'no', rb: null, check: () => 'no' };
+      });
+      f.until = 0; f.watch = null; f.rebase = null;
     } else if (info.readonly) {
       f.did.push(`a read-only box: it takes no typing${info.pop ? `; the page says a click on it opens a ${info.pop}` : ''}; ` +
                  'touched nothing: click it and pick the answer in what opens');
@@ -1391,27 +1645,25 @@ async function fillOne(tab, field, ctl, pre) {
     if (shows(again.rb) !== was) f.did.push(`it showed ${was.replace(/^(shows|holds) /, '')} until the tool left it`);
     out = { ...out, ...again };
   }
-  // A text box that did not keep the text may be a choice drawn as a box: try it as a list (open it, pick the one
-  // option that fits). Only after a clear NOT DONE, never over text it may hold rightly. Bounded: a few seconds, and
-  // it stops when anything outside this field changes. What it opened it closes. Proven only when the pick shows in
-  // the question where it did not before and no list still offers it; a pick it can't prove is UNSURE, never NOT DONE,
-  // so the model checks it instead of doing it again.
-  if (info.kind === 'text' && out.verdict === 'no' && !out.secret && !NATIVE[info.type] && String(value).trim() &&
+  // A text box whose text is not proven to count may be a choice drawn as a box: try it as a list (type, open it,
+  // scroll it to its end, pick the one option that fits; never Enter). Tried when the box
+  // dropped the text, and when it kept it but typing showed a list without taking an answer, or the box is a search:
+  // there the text may only be a query. Bounded: a few seconds, and it stops when anything outside this field
+  // changes. What it opened it closes. Text the box held and no option fits: typed back as it was. Proven only when
+  // the pick shows in the question where it did not before and no list still offers it; a pick it can't prove is
+  // UNSURE, never NOT DONE, so the model checks it instead of doing it again.
+  // (with the probe: any box whose text is not proven to count, whatever the reason)
+  const kept = out.verdict !== 'no' && (out.unpicked || (PROBE && out.verdict !== 'yes'));
+  if (info.kind === 'text' && (out.verdict === 'no' || kept) && !out.secret && !NATIVE[info.type] && String(value).trim() &&
       !(await h.evaluate(DISABLED).catch(() => false))) {
-    f.did.push('the box did not keep the text; tried it as a list');
-    const base = await pageState(tab.page, h, peers);
-    const url0 = tab.page.url();
-    f.watch = async () => {
-      if (tab.page.url() !== url0) throw new Error(`the page went to ${tab.page.url().slice(0, 120)}`);
-      const fx = changes(base, await pageState(tab.page, h, peers), rb0.errors || []);
-      const other = fx.out.filter(p => !p.startsWith('a list of options is open'));
-      if (other.length) throw new Error(`the page changed elsewhere: ${other.join('; ')}`);
-    };
-    f.until = Date.now() + LIST_MS;
-    f.carry = base.options.filter(o => !before.options.includes(o));
+    f.did.push(!kept ? 'the box did not keep the text; tried it as a list'
+               : out.unpicked ? 'the box kept the text, but no option was taken; tried it as a list'
+               : 'the box kept the text, but it is not shown to count; tried it as a list');
+    const prior = out;
+    const base = await watchFor(f, tab, h, peers, rb0, before);
     const shown0 = (await f.items()).filter(x => !f.carry.includes(x));
     const tried = await fillChoice(f, value).catch(e => { f.did.push(`stopped: ${String(e.message || e).split('\n')[0].slice(0, 200)}`); return null; });
-    f.until = 0; f.watch = null;
+    f.until = 0; f.watch = null; f.rebase = null;
     const pick = tried && tried.picks && tried.picks.length === 1 ? tried.picks[0] : null;
     if ((await f.items(shown0)).length) await f.escape(shown0).catch(() => {});
     await f.ev(e => { const a = e.getRootNode().activeElement; if (a && a !== e.ownerDocument.body && a.blur) a.blur(); }).catch(() => {});
@@ -1441,7 +1693,17 @@ async function fillOne(tab, field, ctl, pre) {
     };
     const got = await proof(rb);
     if (got.verdict === 'unknown') f.did.push(`picked ${JSON.stringify(pick)} but the question does not show it as chosen; check before doing it again`);
-    out = { ...out, ...got, reread: () => proof() };
+    if (kept && !pick) {
+      // nothing fit: the box gets back the text it held, and stays as unproven as it was
+      await f.clear().catch(() => {});
+      await f.type(String(value)).catch(() => {});
+      if ((await f.items(shown0)).length) await f.escape(shown0).catch(() => {});
+      await f.ev(e => { const a = e.getRootNode().activeElement; if (a && a !== e.ownerDocument.body && a.blur) a.blur(); }).catch(() => {});
+      await f.settle();
+      f.did.push('no option fit; typed the text back');
+      const r = await f.look();
+      out = { ...prior, rb: r, verdict: prior.check ? prior.check(r) : prior.verdict };
+    } else out = { ...out, ...got, reread: () => proof() };
   }
   const after = await pageState(tab.page, await f.el().catch(() => null), peers);
   const errs0 = (out.rb && out.rb.errors || []).filter(Boolean);
@@ -1493,7 +1755,8 @@ function fillTool(z, tabTool) {
         'types to search, picks the matching option and reads back what each field shows. The reply has one line per field: ' +
         'what was done and what the field shows after the tool has left it ("ok" only when that is the answer, "NOT DONE" ' +
         'with the options it saw, or "UNSURE"), and anything else the input changed on the page (fields that appeared, ' +
-        'went away or changed, new messages, a list left open). Fields run in order; it stops early if a dialog opens or the page navigates. ' +
+        'went away or changed, new messages, a list left open). Fields run in order; it stops early if the browser opens its own ' +
+        'dialog (alert, confirm, prompt, file chooser) or the page navigates; a dialog the page draws itself does not stop it. ' +
         'Prefer this over separate click/type/select calls whenever you know the answers to one or more fields.',
       inputSchema: z.object({
         fields: z.array(z.object({
@@ -1525,7 +1788,7 @@ function fillTool(z, tabTool) {
       for (; i < params.fields.length; i++) {
         const field = params.fields[i];
         let timer;
-        const ctl = { stopped: false };
+        const ctl = { stopped: false, start: Date.now() };
         const run = human.on ? human.runField(ctl, Date.now() + FIELD_MS, () => fillOne(tab, field, ctl, pre[i])) : fillOne(tab, field, ctl, pre[i]);
         run.catch(() => {});
         const cap = new Promise((_, no) => { timer = setTimeout(() => { ctl.stopped = true; no(new Error(`TIMEOUT after ${FIELD_MS / 1000}s`)); }, FIELD_MS); });
@@ -1538,10 +1801,12 @@ function fillTool(z, tabTool) {
         } catch (e) {
           counts.no++;
           const msg = String(e.message || e).split('\n')[0].slice(0, 200);
-          lines.push(`NOT DONE ${field.name || field.target}: ${msg}`);
+          if (!msg.startsWith('TIMEOUT')) lines.push(`NOT DONE ${field.name || field.target}: ${msg}`);
           if (msg.startsWith('TIMEOUT')) {
             // the field stops at its next page call; wait for the action in flight, so nothing acts after this reply
             await Promise.race([run.catch(() => {}), sleep(ACTION_MS + 1000)]);
+            const did = (ctl.did || []).filter(Boolean);
+            lines.push(`NOT DONE ${field.name || field.target}: ${msg}` + (did.length ? `; before that it ${did.join('; ')}` : ''));
             lines.push('Stopped: the tool stopped acting on that field part way; look at what it shows.'); i++; break;
           }
         } finally { clearTimeout(timer); }

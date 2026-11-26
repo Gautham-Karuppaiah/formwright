@@ -12,8 +12,12 @@ from patchright.sync_api import sync_playwright
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_tree_gaps import serve  # noqa: E402
 
-sys.path.insert(0, os.path.expanduser("~/.local/share/jobs"))
-from jobstatus import status  # noqa: E402
+try:  # progress for the local jobs band, when there is one
+    sys.path.insert(0, os.path.expanduser("~/.local/share/jobs"))
+    from jobstatus import status  # noqa: E402
+except ImportError:
+    def status(_):
+        pass
 
 PAGES = ["picker_portal.html", "picker_inline.html"]
 TOP = ["Indeed Job Posting", "LinkedIn Job Posting", "Company Website", "Referral"]

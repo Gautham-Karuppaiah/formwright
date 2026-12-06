@@ -313,8 +313,8 @@ def test_workday_tools_offered_and_allowed_are_the_same():
     from formwright_private import workday_prompt
     seen = {}
 
-    def fake_cmd(task, model, mcp_args, budget, mcp_env=None):
-        seen.update(mcp_env)
+    def fake_cmd(task, model, mcp_args, budget, pw=None):
+        seen.update(pw['env'])
         return ['claude', '--allowedTools', 'mcp__pw']
     with patch.object(workday_prompt.plain, '_cmd', side_effect=fake_cmd):
         cmd = workday_prompt.workday_command('task', [], 1.0, {'PYTHONPATH': '.'})

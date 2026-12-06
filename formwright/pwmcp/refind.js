@@ -1,41 +1,94 @@
+// What makes an element the same element after the page redraws it: its role, its accessible name without the value
+// it shows, and the heading it sits under, all read from Playwright's accessibility snapshot (the engine getByRole
+// and the model's snapshot use), so finding an element and checking it agree by construction. The value is left out
+// because a field's name may carry what it holds (a dropdown button named by its choice: "Select…", then "India").
+// The heading keeps a step's "Next" from standing in for the next step's "Next".
+//
 // A ref names one element of one snapshot. A page that redraws (a click, a closed dialog, a framework re-render)
-// replaces elements with new copies that look the same, and the model's ref then points at nothing. What the ref
-// stood for is still known: the role and name the snapshot showed for it, and the heading it sat under. When a ref is
-// gone, the page is read again and the one element with that role, name and heading is used instead, and the reply
-// says so. The heading keeps a step's "Next" from standing in for the next step's "Next". Never a guess: when none or
-// several match, the call fails and says which.
-const LINE = /^\s*- ([\w-]+)(?: "((?:[^"\\]|\\.)*)")?.*?\[ref=((?:f\d+)?e\d+)\]/;
+// replaces elements with new copies that look the same, and the model's ref then points at nothing. When a ref is
+// gone, the page is read again and the one element with the same identity is used instead, and the reply says so.
+// Never a guess: when none or several match, the call fails and says which.
+const { inPage, same, bareName } = require('./page');
 
 const frameOf = ref => (/^(f\d+)e/.exec(ref) || [, ''])[1];
 
-// Each ref's role, name, and the last heading before it in its frame ('' when none).
-function parse(text) {
+// Each node with a ref, in page order: its role, name, own text, and the last heading before it in its frame.
+function walk(nodes) {
   const out = [], heading = {};
-  for (const line of String(text || '').split('\n')) {
-    const m = LINE.exec(line);
-    if (!m) continue;
-    let name = m[2] ?? '';
-    try { name = JSON.parse(`"${name}"`); } catch { }
-    const frame = frameOf(m[3]);
-    out.push({ ref: m[3], role: m[1], name, under: heading[frame] ?? '' });
-    if (m[1] === 'heading') heading[frame] = name;
-  }
+  const visit = n => {
+    if (!n || typeof n !== 'object') return;
+    if (n.ref) {
+      const frame = frameOf(n.ref);
+      out.push({ ref: n.ref, role: n.role, name: n.name ?? '', text: n.text ?? '', under: heading[frame] ?? '', frame });
+      if (n.role === 'heading') heading[frame] = n.name ?? '';
+    }
+    for (const c of n.children || []) visit(c);
+  };
+  for (const n of [].concat(nodes || [])) visit(n);
+  return out;
+}
+
+// The identity of a snapshot node whose element shows `value` as its own answer.
+function identity(node, value) {
+  const v = bareName(value);
+  const name = bareName(node.name);
+  return { role: node.role, name: v && name.includes(v) ? bareName(name.replace(v, ' ')) : name, under: bareName(node.under),
+           frame: node.frame, ref: node.ref, named: node.name };
+}
+
+// How identity b differs from a: [] when it is the same element as far as a person can tell.
+function differences(a, b) {
+  if (!a || !b) return ['the identity of the original or the one found again could not be read'];
+  const out = [];
+  if (a.role !== b.role) out.push(`role ${JSON.stringify(b.role)}, was ${JSON.stringify(a.role)}`);
+  if (!same(a.name, b.name)) out.push(`name ${JSON.stringify(b.name)}, was ${JSON.stringify(a.name)}`);
+  if (!same(a.under, b.under)) out.push(`heading ${JSON.stringify(b.under)}, was ${JSON.stringify(a.under)}`);
   return out;
 }
 
 const shown = s => `${s.role}${s.name ? ` "${s.name}"` : ''}${s.under ? ` under the heading "${s.under}"` : ''}`;
 
-function remember(tab, text) {
-  tab.formwrightRefs ??= new Map();
-  for (const s of parse(text)) tab.formwrightRefs.set(s.ref, s);
+const snapshot = async page => walk(await page.ariaSnapshotJSON({ mode: 'ai' }));
+const OWN_VALUE = inPage(e => D.ownValue(e));
+// the ref the snapshot engine keeps on the element it last showed
+const refOf = h => h.evaluate(e => e._ariaRef?.ref ?? null);
+
+// The identity of the element behind a handle on this page; null when the snapshot does not show it.
+async function identityOf(page, h) {
+  const nodes = await snapshot(page);
+  const ref = await refOf(h).catch(() => null);
+  const node = ref && nodes.find(n => n.ref === ref);
+  if (!node) return null;
+  return identity(node, await h.evaluate(OWN_VALUE).catch(() => ''));
 }
 
-// The current page's elements with the role, name and heading the gone ref had; the same frame first.
+// The elements on the page now with identity id's role and name in id's frame, under any heading: each with its
+// identity and handle. `stale`: an element of that role left the page between reading the snapshot and reaching it
+// (the page is still redrawing), so the answer may be incomplete.
+async function lookup(page, id) {
+  const out = [];
+  out.stale = false;
+  for (const n of (await snapshot(page)).filter(n => n.role === id.role && n.frame === id.frame)) {
+    const h = await page.getByRef(n.ref).elementHandle({ timeout: 1000 }).catch(() => null);
+    if (!h) { out.stale = true; continue; }
+    const got = identity(n, await h.evaluate(OWN_VALUE).catch(() => ''));
+    if (same(got.name, id.name)) out.push({ id: got, h });
+  }
+  return out;
+}
+
+// The model's refs: what each stood for, from the snapshot it was shown in (its own text is the value it showed).
+function remember(tab, nodes) {
+  tab.formwrightRefs ??= new Map();
+  for (const n of nodes) tab.formwrightRefs.set(n.ref, identity(n, n.text));
+}
+
+// The current page's elements with the identity the gone ref had; the same frame first.
 async function candidates(tab, was) {
-  const text = await tab.page.ariaSnapshot({ mode: 'ai' });
-  remember(tab, text);
-  const same = parse(text).filter(s => s.role === was.role && s.name === was.name && s.under === was.under && s.ref !== was.ref);
-  const here = same.filter(s => frameOf(s.ref) === frameOf(was.ref));
+  const nodes = await snapshot(tab.page);
+  remember(tab, nodes);
+  const same = nodes.map(n => identity(n, n.text)).filter(s => !differences(was, s).length && s.ref !== was.ref);
+  const here = same.filter(s => s.frame === was.frame);
   return here.length ? here : same;
 }
 
@@ -44,7 +97,7 @@ function install(Tab) {
   Tab.prototype.captureSnapshot = async function (...args) {
     const snap = await capture.apply(this, args);
     // a whole-page snapshot only: part of one has no headings above its elements
-    if (snap?.ariaSnapshot && !args[0]) remember(this, snap.ariaSnapshot);
+    if (snap?.ariaSnapshot && !args[0]) remember(this, await snapshot(this.page).catch(() => []));
     return snap;
   };
   const resolve = Tab.prototype.targetLocators;
@@ -81,4 +134,4 @@ function take(tab) {
   return notes;
 }
 
-module.exports = { install, take, parse };
+module.exports = { install, take, walk, identity, identityOf, lookup, differences, shown };

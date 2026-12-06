@@ -2,6 +2,7 @@
 import contextlib
 import json
 from pathlib import Path
+import shutil
 import time
 
 from . import handoff
@@ -89,10 +90,21 @@ def browser(directory, profile=None, headless=False, args=(), config=None):
     """A Patchright-owned persistent context that survives all model/MCP subprocesses."""
     from patchright.sync_api import sync_playwright
     directory = Path(directory)
+    # a profile the caller hands in is kept (its sign-ins outlive the run); one made here serves only this run's
+    # browser and is deleted once that browser is closed
+    own = not profile
     profile = Path(profile) if profile else directory / "chrome-profile"
     profile.mkdir(parents=True, exist_ok=True)
     port_file = profile / "DevToolsActivePort"
     port_file.unlink(missing_ok=True)
+    try:
+        yield from _browser(sync_playwright, profile, port_file, headless, args, config)
+    finally:
+        if own:
+            shutil.rmtree(profile, ignore_errors=True)
+
+
+def _browser(sync_playwright, profile, port_file, headless, args, config):
     with sync_playwright() as pw:
         options = {"channel": "chrome", "headless": headless, "no_viewport": True,
                    "chromium_sandbox": True, **(config or {})}

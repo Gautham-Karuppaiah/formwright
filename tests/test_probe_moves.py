@@ -84,6 +84,7 @@ class ProbeMoves(unittest.TestCase):
 
     def test_an_item_holding_more_items_is_hovered_not_chosen(self):
         self.assertEqual(self.page["sent"]["Department"], "Engineering › Data", self.reply("Department"))
+        self.assertEqual(self.word("Department"), "ok", self.reply("Department"))
 
     def test_a_read_only_box_gets_the_answer_clicked_in_its_plain_popup(self):
         self.assertEqual(self.page["sent"]["Notice period"], "30 days", self.reply("Notice period"))

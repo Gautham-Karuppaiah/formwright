@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8"><title>Queries and shorter option names</title>
+<form onsubmit="return false">
+<div><label for="city">City</label><input id="city" placeholder="Search city"><div id="response"></div></div>
+<label for="country">Country</label><select id="country"><option></option><option>India</option></select>
+</form>
+<script>
+const state = {sent: {City: '', Country: ''}};
+const mirror = () => document.documentElement.dataset.claims = JSON.stringify(state);
+const city = document.getElementById('city'), response = document.getElementById('response');
+city.addEventListener('input', () => {
+  response.replaceChildren();
+  if (city.value === 'Bangalore') {
+    const list = document.createElement('div'); list.setAttribute('role', 'listbox');
+    const option = document.createElement('div'); option.setAttribute('role', 'option'); option.textContent = 'Bangalore';
+    option.addEventListener('mousedown', e => e.preventDefault());
+    option.addEventListener('click', () => response.replaceChildren());
+    list.append(option); response.append(list);
+  } else if (city.value) response.textContent = 'No matches found';
+});
+city.addEventListener('blur', () => { if (city.value.includes(' ')) city.value = ''; response.replaceChildren(); });
+document.getElementById('country').addEventListener('change', e => { state.sent.Country = e.target.value; mirror(); });
+mirror();
+</script>

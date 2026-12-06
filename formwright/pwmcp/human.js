@@ -5,6 +5,7 @@
 // secrets go in whole so redaction holds; text longer than one sentence, or too long to type in the time left, goes
 // in whole, and says so.
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { inPage } = require('./page');
 
 const scope = new AsyncLocalStorage();
 const states = new WeakMap();        // page -> { secrets, cursor, native mouse/keyboard calls }
@@ -12,7 +13,7 @@ const patched = new WeakSet();
 const fills = new WeakMap();         // prototype -> its native fill
 const rand = (a, b) => a + Math.random() * (b - a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const KEY_MS = 230;                  // average time one typed key takes on a heavy page, pauses and focus checks included
+const KEY_MS = 400;                  // average time one typed key takes on a heavy page, pauses and focus checks included
 
 const shifted = Object.fromEntries([...'~!@#$%^&*()_+{}|:"<>?'].map((c, i) => [c, [...'`1234567890-=[]\\;\',./'][i]]));
 const codes = Object.fromEntries([...'`-=[]\\;\',./'].map((c, i) => [c,
@@ -25,7 +26,12 @@ function check() {
   if (s?.ctl?.stopped) throw new Error('stopped: out of time');
   if (s?.end && Date.now() >= s.end) throw new Error('Timeout: action deadline exceeded');
 }
-async function pause(ms) { await sleep(ms); check(); }
+async function pause(ms) {
+  ms *= scope.getStore()?.timeScale ?? 1;
+  const end = scope.getStore()?.end ?? Infinity;
+  if (ms === 0) { check(); return; }
+  await sleep(Math.max(0, Math.min(ms, end - Date.now()))); check();
+}
 
 // One action gets the caller's timeout (or 3 s), never past an enclosing deadline.
 function operation(options, fn) {
@@ -42,21 +48,19 @@ function opts(options) {
 
 async function guard(h) {
   check();
-  const ok = await h.evaluate(e => {
+  const ok = await h.evaluate(inPage(e => {
     let a = e.getRootNode().activeElement;
     while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
     const focused = e === a || e.contains(a);
     // where the focus went, as the page names it: tag, id/name/role, and its label when it has one
     let to = 'nothing';
     if (!focused && a && a !== a.ownerDocument.body && a !== a.ownerDocument.documentElement) {
-      const c = t => (t || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-      const by = (a.getAttribute('aria-labelledby') || '').split(/\s+/).map(i => a.ownerDocument.getElementById(i)?.innerText || '').join(' ');
-      const label = c(a.getAttribute('aria-label') || (a.labels && a.labels[0] && a.labels[0].innerText) || by || a.getAttribute('placeholder'));
+      const label = D.clean(D.labelOf(a) || a.getAttribute('placeholder')).slice(0, 60);
       to = `<${a.tagName.toLowerCase()}${a.id ? ` id=${a.id}` : a.getAttribute('name') ? ` name=${a.getAttribute('name')}` : ''}` +
            `${a.getAttribute('role') ? ` role=${a.getAttribute('role')}` : ''}>${label ? ` ${JSON.stringify(label)}` : ''}`;
     }
     return { connected: e.isConnected, focused, to };
-  });
+  }));
   check();
   if (!ok.connected) { const e = new Error('typing stopped: target was replaced'); e.code = 'TARGET_REPLACED'; throw e; }
   if (!ok.focused) throw new Error(`typing stopped: the box lost focus to ${ok.to}`);
@@ -75,9 +79,12 @@ async function active(page) {
   throw new Error('No focused typing target');
 }
 
+// Types key by key; false when the keys this page actually takes say the rest cannot land before the deadline
+// (the caller then puts the whole text in at once rather than leave it cut).
 async function type(page, text, h) {
-  const s = states.get(page);
-  for (const ch of text) {
+  const s = states.get(page), keys = [...text], t0 = Date.now(), end = scope.getStore()?.end ?? Infinity;
+  for (const [i, ch] of keys.entries()) {
+    if (i >= 3 && (keys.length - i) * (Date.now() - t0) / i + 600 > end - Date.now()) return false;
     await guard(h);
     const base = shifted[ch] || (/^[A-Z]$/.test(ch) ? ch.toLowerCase() : null);
     if (base) {
@@ -89,6 +96,12 @@ async function type(page, text, h) {
   }
   check();
   if (!await h.evaluate(e => e.isConnected)) { const e = new Error('typing stopped: target was replaced'); e.code = 'TARGET_REPLACED'; throw e; }
+  return true;
+}
+
+function slowNote() {
+  const ctl = scope.getStore()?.ctl;
+  if (ctl) (ctl.inputNotes ??= []).push('keys landed too slowly here to type it all in the time left; put the rest in whole');
 }
 
 async function move(page, x, y) {
@@ -156,13 +169,14 @@ function patchTarget(proto, pageFor) {
           if (!k.editable || k.readonly || k.disabled) return original.call(this, value, opts(options));
           const text = String(value);
           const secret = k.password || states.get(page).secrets.has(value);
-          const left = (scope.getStore()?.end ?? Infinity) - Date.now();
           // a person pastes prepared text; a sentence end followed by more text, or a line break, is more than one
           const paragraph = /[.!?]["')\]]*\s+\S/.test(text) || /\n/.test(text.trim());
-          const late = text.length * KEY_MS + [...text].filter(needsShift).length * 50 + 600 > left;
-          const tooLong = !secret && (paragraph || late);
           await h.click(opts(options));
           await guard(h);
+          // typing is person-like; only text the time left cannot fit is put in whole
+          const left = (scope.getStore()?.end ?? Infinity) - Date.now();
+          const late = text.length * KEY_MS + [...text].filter(needsShift).length * 50 + 600 > left;
+          const tooLong = !secret && (paragraph || late);
           if (secret || tooLong) {
             const full = name === 'fill' ? value : (await h.evaluate(e => e.value ?? e.textContent ?? '')) + value;
             if (tooLong) {
@@ -178,7 +192,8 @@ function patchTarget(proto, pageFor) {
           if (name === 'fill' && await h.evaluate(e => (e.value ?? e.textContent ?? '') !== '')) {
             await s.press('ControlOrMeta+a'); await guard(h); await s.press('Backspace');
           }
-          await type(page, text, h);
+          const start = name === 'fill' ? '' : await h.evaluate(e => e.value ?? e.textContent ?? '');
+          if (!await type(page, text, h)) { slowNote(); return nativeFill.call(this, start + text, opts(options)); }
         } finally { if (own) await h.dispose(); }
       });
     };
@@ -198,8 +213,9 @@ async function install(page, secrets = {}) {
     try {
       const secret = await h.evaluate(e => e.tagName === 'INPUT' && e.type === 'password');
       if (secret || states.get(page).secrets.has(text))
-        return states.get(page).nativeHandleFill.call(h, (await h.inputValue()) + text, opts(options));
-      await type(page, text, h);
+        return await states.get(page).nativeHandleFill.call(h, (await h.inputValue()) + text, opts(options));
+      const start = await h.inputValue().catch(() => '');
+      if (!await type(page, text, h)) { slowNote(); return await states.get(page).nativeHandleFill.call(h, start + text, opts(options)); }
     } finally { await h.dispose(); }
   });
   patchTarget(Object.getPrototypeOf(page.locator('body')), e => e.page());
@@ -216,4 +232,31 @@ module.exports = {
   install,
   nativeFill: (el, value, options) => { check(); return (fills.get(Object.getPrototypeOf(el)) || el.fill).call(el, value, opts(options)); },
   runField: (ctl, end, fn) => scope.run({ ctl, end }, fn),
+  withTimeScale: (timeScale, fn) => scope.run({ ...scope.getStore(), timeScale }, fn),
+  point: (page, x, y) => move(page, x, y),
+  async clickPoint(page, x, y, count = 1) {
+    await move(page, x, y);
+    if (count === 2) return page.mouse.dblclick(x, y);
+    await page.mouse.down();
+    await page.mouse.up();
+  },
+  async wheel(page, x, y, dy) {
+    await move(page, x, y);
+    await page.mouse.wheel(0, dy);
+  },
+  async drag(page, from, to) {
+    await move(page, from.x, from.y);
+    await page.mouse.down();
+    try {
+      await move(page, to.x, to.y);
+    } finally {
+      await page.mouse.up();
+    }
+  },
+  key: (page, key) => states.get(page).press(key),
+  async paste(page, text) {
+    await page.evaluate(value => navigator.clipboard.writeText(value), text);
+    await states.get(page).press('ControlOrMeta+v');
+  },
+  wait: (page, ms) => page.clock.runFor(ms),
 };

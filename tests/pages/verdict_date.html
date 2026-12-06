@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Date boxes that rewrite the date in numbers</title>
+<!--
+Text boxes that, when left, rewrite any date they can read in numbers (day and month as two digits each):
+  Start date: day/month/year ("04/03/2025" for 4 March 2025); nothing on the page says the order.
+  End date: month/day/year ("03/04/2025" for 4 March 2025); nothing on the page says the order.
+  Joining date: month/day/year; nothing says the order, but a day past 12 does ("03/14/2025" for 14 March 2025).
+  Arrival date: day/month/year; its placeholder says "DD/MM/YYYY".
+  Departure date: month/day/year; its description says "Format: mm/dd/yyyy".
+  Return date: day/month/year, but writes and records the day after the one typed ("05/03/2025" for 4 March 2025).
+<html data-rec> holds the date each box took, as yyyy-mm-dd.
+-->
+<style> body { font: 15px sans-serif; margin: 30px; } p { margin: 0 0 18px; } </style>
+<body>
+<p><label for="start">Start date</label> <input id="start" autocomplete="off" data-order="dmy"></p>
+<p><label for="end">End date</label> <input id="end" autocomplete="off" data-order="mdy"></p>
+<p><label for="join">Joining date</label> <input id="join" autocomplete="off" data-order="mdy"></p>
+<p><label for="arrive">Arrival date</label> <input id="arrive" autocomplete="off" data-order="dmy" placeholder="DD/MM/YYYY"></p>
+<p><label for="depart">Departure date</label> <input id="depart" autocomplete="off" data-order="mdy" aria-describedby="depart-fmt">
+   <small id="depart-fmt">Format: mm/dd/yyyy</small></p>
+<p><label for="return">Return date</label> <input id="return" autocomplete="off" data-order="dmy" data-shift="1"></p>
+<script>
+  const REC = { start: '', end: '', join: '', arrive: '', depart: '', return: '' };
+  const mirror = () => { document.documentElement.dataset.rec = JSON.stringify(REC); };
+  mirror();
+  for (const box of document.querySelectorAll('input')) box.addEventListener('change', () => {
+    const d = new Date(Date.parse(box.value));
+    if (!Number.isFinite(+d)) return;
+    d.setDate(d.getDate() + +(box.dataset.shift || 0));
+    const p = n => String(n).padStart(2, '0'), day = p(d.getDate()), month = p(d.getMonth() + 1);
+    box.value = box.dataset.order === 'dmy' ? `${day}/${month}/${d.getFullYear()}` : `${month}/${day}/${d.getFullYear()}`;
+    REC[box.id] = `${d.getFullYear()}-${month}-${day}`; mirror();
+  });
+</script>

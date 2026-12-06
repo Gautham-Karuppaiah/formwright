@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Text boxes on a form that is redrawn on every keystroke</title>
+<!--
+Traits:
+  - every input event redraws the whole form from its state: each box is a new element, the focus and the caret are
+    put back on the new box of the same question, so a person typing never notices; refs read before are stale
+  - a phone box takes digits only (other keys do nothing) and spaces them as "98765 43210"
+  - an email box checks itself only when left: a wrong address gets an error about 600 ms after leaving
+  - a profile box shortens what it shows when left ("linkedin.com/in/…") while the form keeps the full address
+  - a note box holds at most 200 characters (maxlength) and counts them
+On seeds 2 and up the redraw also comes a second time about 200 ms after typing pauses (a late state echo).
+What each question would send is in HARD.sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 20px; width: 520px; }
+  .label { margin-bottom: 4px; }
+  input, textarea { width: 420px; font: inherit; padding: 4px; }
+  textarea { height: 80px; }
+  .err { color: #b00; font-size: 13px; }
+  .count { color: #666; font-size: 12px; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const QS = [
+    { label: 'First name', name: 'first' },
+    { label: 'Last name', name: 'last' },
+    { label: 'Email address', name: 'email', type: 'email' },
+    { label: 'Mobile number', name: 'phone', type: 'tel' },
+    { label: 'LinkedIn profile URL', name: 'li', type: 'url' },
+    { label: 'Note to the recruiter', name: 'note', area: true, max: 200 },
+  ];
+  const val = Object.fromEntries(QS.map(q => [q.name, '']));
+  const errs = {}, left = {};
+  const echo = HARD.seed >= 2;
+  let echoT;
+  const shownValue = q => {
+    if (q.name === 'phone') { const d = val.phone; return d.length > 5 ? d.slice(0, 5) + ' ' + d.slice(5) : d; }
+    if (q.name === 'li' && left.li) return val.li.replace(/^https?:\/\/(www\.)?/, '');
+    return val[q.name];
+  };
+  const store = (q, raw) => {
+    if (q.name === 'phone') raw = raw.replace(/\D/g, '').slice(0, 10);
+    if (q.name === 'li' && left.li && !/^https?:/.test(raw) && raw) raw = 'https://www.' + raw.replace(/^www\./, '');
+    val[q.name] = raw;
+    HARD.send(q.label, raw);
+  };
+
+  function render(focusName, caret) {
+    form.innerHTML = '';
+    for (const q of QS) {
+      const { body, labelId, err } = HARD.q(form, q.label);
+      const el = document.createElement(q.area ? 'textarea' : 'input');
+      if (!q.area) el.type = q.type || 'text';
+      el.name = q.name; el.setAttribute('aria-labelledby', labelId); el.autocomplete = 'off';
+      if (q.max) el.maxLength = q.max;
+      el.value = shownValue(q);
+      err.textContent = errs[q.name] || '';
+      body.append(el);
+      if (q.max) body.insertAdjacentHTML('beforeend', `<div class="count">${val[q.name].length}/${q.max}</div>`);
+      if (q.name === 'phone') el.addEventListener('keydown', e => { if (e.key.length === 1 && !/\d/.test(e.key)) e.preventDefault(); });
+      el.addEventListener('focus', () => { if (q.name === 'li' && left.li) { left.li = false; const c = el.selectionStart; el.value = shownValue(q); } });
+      el.addEventListener('input', () => {
+        store(q, el.value);
+        const c = q.name === 'phone' ? shownValue(q).length : el.selectionStart;
+        render(q.name, c);
+        if (echo) { clearTimeout(echoT); echoT = setTimeout(() => { const a = document.activeElement; render(a?.name, a?.selectionStart); }, 200); }
+      });
+      el.addEventListener('blur', () => {
+        if (document.activeElement?.name === q.name) return;          // a redraw, not a person leaving
+        setTimeout(() => {
+          if (document.activeElement?.name === q.name) return;
+          if (q.name === 'li') { left.li = true; store(q, val.li); }
+          if (q.name === 'email') {
+            const bad = val.email && !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(val.email);
+            setTimeout(() => { errs.email = bad ? 'Enter a valid email address.' : ''; const a = document.activeElement; render(a?.name, a?.selectionStart); }, 600);
+          } else if (q.name === 'li') { const a = document.activeElement; render(a?.name, a?.selectionStart); }
+        }, 0);
+      });
+      if (q.name === focusName) { el.focus(); try { el.setSelectionRange(caret, caret); } catch { } }
+    }
+  }
+  render();
+</script>

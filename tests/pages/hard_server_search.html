@@ -1,0 +1,149 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Search boxes whose lists come from a slow server</title>
+<!--
+Traits:
+  - every keystroke asks the "server"; shorter queries answer later than longer ones, so a stale answer can replace
+    the list after the newest one was drawn; a pause in typing asks again for the whole text, so the list settles
+    on the right results a moment after typing stops
+  - on some seeds the list says aria-busy while a request is out, on others nothing says it is loading
+  - a list that first shows "No results" and fills in about a second later
+  - text typed and left without a pick is not an answer: the form keeps nothing (the box may still show the text,
+    or empties itself) and an error appears a moment after the box is left
+  - a list taking several picks: picks show as chips, an option already picked is drawn selected and a click on it
+    takes it off again; a disabled option looks like a near match
+  - a list that offers 'Use "<typed text>"' for a name it does not know: only that pick keeps the typed name
+  - suggestions drawn as plain list items with no roles under a plain text box
+  - a keyword box inside the form where Enter sends the form
+What each question would send is in HARD.sent; HARD.submitted counts form sends.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 22px; width: 460px; position: relative; }
+  .label { margin-bottom: 4px; }
+  .q input { width: 340px; font: inherit; padding: 4px; }
+  .list { position: absolute; z-index: 5; background: #fff; border: 1px solid #555; width: 350px; max-height: 240px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  .list > * { padding: 5px 8px; cursor: pointer; }
+  .list > *:hover, .list > [aria-selected=true] { background: #dde; }
+  .list > [aria-disabled=true] { color: #999; cursor: default; }
+  .chip { display: inline-block; border: 1px solid #246; border-radius: 10px; padding: 1px 4px 1px 8px; margin: 2px; }
+  .chip button { border: 0; background: none; cursor: pointer; }
+  .err { color: #b00; font-size: 13px; }
+</style>
+<form id="form" action="/nowhere">
+</form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const SCHOOLS = ['Anand College of Arts', 'Anantapur Institute', 'Andhra University', 'Angel College', 'Anjalai Ammal College',
+    'Ankur Institute', 'Anna University', 'Annamalai University', 'Bharathiar University', 'Madras Christian College', 'SRM Institute'];
+  const SKILLS = ['C++', 'Excel', 'MicroPython', 'Power Automate', 'Power BI', 'Python', 'Python 2 (retired)', 'Python Scripting',
+    'R', 'SQL', 'SQL Server', 'Tableau'];
+  const EMPLOYERS = ['Infosys', 'Karur Vysya Bank', 'Nilgiri Dairy Farm', 'Nilgiris Supermarket', 'TCS', 'Wipro'];
+  const CITIES = ['Chennai, Tamil Nadu, India', 'Chennaimalai, Tamil Nadu, India', 'Coimbatore, Tamil Nadu, India', 'Madurai, Tamil Nadu, India'];
+  const STUDY = ['Chemical Engineering', 'Civil Engineering', 'Mechanical Engineering', 'Mechanical Engineering Technology', 'Mechatronics'];
+  const busyAttr = HARD.seed % 2 === 1;
+  let uid = 0;
+
+  // o: { items, multi, creatable, roles (false: plain <li>), empty first, chosen (multi, at start), cap, mustPick }
+  function search(label, o) {
+    const { body, labelId, err, box: qbox } = HARD.q(form, label);
+    const chips = document.createElement('span'); body.append(chips);
+    const inp = document.createElement('input'); inp.autocomplete = 'off'; inp.id = 'i' + (++uid);
+    const listId = 'l' + uid;
+    if (o.roles) { inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-autocomplete', 'list'); inp.setAttribute('aria-expanded', 'false'); inp.setAttribute('aria-controls', listId); }
+    inp.setAttribute('aria-labelledby', labelId);
+    if (o.placeholder) inp.placeholder = o.placeholder;
+    body.append(inp);
+    let list = null, chosen = [...(o.chosen || [])], pending = 0, settle;
+    const sendNow = () => HARD.send(label, o.multi ? [...chosen].sort().join('|') : (chosen[0] || ''));
+    const drawChips = () => {
+      if (!o.multi) return;
+      chips.innerHTML = '';
+      for (const c of chosen) {
+        const s = document.createElement('span'); s.className = 'chip'; s.textContent = c;
+        const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Remove ' + c);
+        x.addEventListener('click', () => { chosen = chosen.filter(v => v !== c); drawChips(); sendNow(); });
+        s.append(x); chips.append(s);
+      }
+    };
+    drawChips(); if (o.multi) sendNow();
+    const close = () => { list?.remove(); list = null; if (o.roles) inp.setAttribute('aria-expanded', 'false'); };
+    const show = names => {
+      if (!list) {
+        list = document.createElement(o.roles ? 'div' : 'ul'); list.className = 'list'; list.id = listId;
+        if (o.roles) { list.setAttribute('role', 'listbox'); if (o.multi) list.setAttribute('aria-multiselectable', 'true'); }
+        qbox.append(list);
+        if (o.roles) inp.setAttribute('aria-expanded', 'true');
+      }
+      if (busyAttr && o.roles) list.setAttribute('aria-busy', pending > 0 ? 'true' : 'false');
+      list.innerHTML = '';
+      if (!names.length) { const n = document.createElement(o.roles ? 'div' : 'li'); n.textContent = 'No results'; list.append(n); return; }
+      for (const t of names) {
+        const it = document.createElement(o.roles ? 'div' : 'li');
+        const dis = /retired/.test(t);
+        if (o.roles) { it.setAttribute('role', 'option'); it.setAttribute('aria-selected', String(chosen.includes(t))); if (dis) it.setAttribute('aria-disabled', 'true'); }
+        it.textContent = t.startsWith('\u0000') ? `Use "${t.slice(1)}"` : t;
+        it.addEventListener('mousedown', e => e.preventDefault());
+        it.addEventListener('click', () => {
+          if (dis) return;
+          const v = t.startsWith('\u0000') ? t.slice(1) : t;
+          if (o.multi) {
+            chosen = chosen.includes(v) ? chosen.filter(c => c !== v) : [...chosen, v];
+            drawChips(); sendNow(); inp.value = ''; close();
+          } else {
+            chosen = [v]; inp.value = v; sendNow(); err.textContent = ''; close();
+          }
+        });
+        list.append(it);
+      }
+    };
+    const ask = text => {
+      pending++;
+      const f = text.trim().toLowerCase();
+      // shorter queries are slower: their answers can land after a newer one's
+      const ms = Math.max(250, 1300 - 180 * f.length) + HARD.between(0, 250);
+      const first = o.emptyFirst && !list;
+      if (first) show([]);
+      setTimeout(() => {
+        pending--;
+        if (document.activeElement !== inp) return;
+        let hits = f ? o.items.filter(t => t.toLowerCase().includes(f)) : (o.multi ? o.items : []);
+        hits = hits.slice(0, o.cap || 50);
+        if (o.creatable && f && !o.items.some(t => t.toLowerCase() === f)) hits = ['\u0000' + text.trim(), ...hits];
+        show(hits);
+      }, ms + (first ? 1000 : 0));
+    };
+    inp.addEventListener('input', () => {
+      if (!o.multi && chosen.length && inp.value !== chosen[0]) { chosen = []; sendNow(); }
+      ask(inp.value);
+      clearTimeout(settle); settle = setTimeout(() => ask(inp.value), 700);
+    });
+    inp.addEventListener('focus', () => { if (o.multi) ask(inp.value); });
+    inp.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    inp.addEventListener('blur', () => setTimeout(() => {
+      if (document.activeElement === inp) return;
+      close();
+      if (!o.multi && !chosen.length && inp.value.trim()) {
+        if (o.clearOnBlur) inp.value = '';
+        setTimeout(() => { err.textContent = o.mustPick; }, 500);
+      }
+    }, 150));
+  }
+
+  search('School', { items: SCHOOLS, roles: true, cap: 6, mustPick: 'Select a school from the list.' });
+  search('Skills', { items: SKILLS, roles: true, multi: true, chosen: ['SQL'] });
+  search('Current employer', { items: EMPLOYERS, roles: true, creatable: true, clearOnBlur: true, mustPick: 'Select an employer from the list.' });
+  search('City', { items: CITIES, roles: false, clearOnBlur: true, mustPick: 'Please select a location from the suggestions.' });
+  search('Field of study', { items: STUDY, roles: true, emptyFirst: true, mustPick: 'Select a field of study from the list.' });
+
+  // a keyword box: plain text, sent as typed; Enter in it sends the whole form
+  {
+    const { body, labelId } = HARD.q(form, 'Keywords');
+    const inp = document.createElement('input'); inp.type = 'search'; inp.name = 'kw'; inp.setAttribute('aria-labelledby', labelId);
+    inp.placeholder = 'e.g. analyst';
+    inp.addEventListener('input', () => HARD.send('Keywords', inp.value));
+    body.append(inp);
+  }
+  form.insertAdjacentHTML('beforeend', '<button type="submit">Submit application</button>');
+</script>

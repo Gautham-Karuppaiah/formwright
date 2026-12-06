@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>An address section that closes while its last box is typed in; the next section has a box of the same name</title>
+<!--
+Current address: one box, City. The page saves the section on a timer: 1.2 s after City first holds 3 characters
+(not waiting for typing to stop) the section closes into a summary line ("City: ...", an Edit button) and the
+Permanent address section is drawn below with its own City box, now the only box labelled City.
+So a field found again "by its label" after the redraw is another question's box.
+<html data-claims> holds what each section sends: current (what the summary saved) and permanent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  section { border: 1px solid #aaa; padding: 10px; margin: 0 0 16px; width: 420px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  input { font: inherit; width: 100%; }
+</style>
+<body>
+<form onsubmit="return false">
+  <section id="cur"><h2>Current address</h2><div class="q"><label for="c_city">City</label><input id="c_city" name="c_city"></div></section>
+</form>
+<script>
+  const STATE = { sent: { current: '', permanent: '' } };
+  const mirror = () => {
+    const c = document.getElementById('c_city');
+    if (c) STATE.sent.current = c.value;
+    STATE.sent.permanent = document.getElementById('p_city')?.value || '';
+    document.documentElement.dataset.claims = JSON.stringify(STATE);
+  };
+  let timer = null;
+  const cur = document.getElementById('cur');
+  cur.addEventListener('input', e => {
+    mirror();
+    if (timer || e.target.value.trim().length < 3) return;
+    timer = setTimeout(() => {           // the section is saved and closed
+      const v = document.getElementById('c_city').value;
+      STATE.sent.current = v;
+      cur.innerHTML = `<h2>Current address</h2><p>City: ${v.replace(/</g, '&lt;')}</p><button type="button">Edit</button>`;
+      cur.insertAdjacentHTML('afterend', '<section id="perm"><h2>Permanent address</h2><div class="q"><label for="p_city">City</label><input id="p_city" name="p_city"></div></section>');
+      document.getElementById('perm').addEventListener('input', mirror);
+      mirror();
+    }, 1200);
+  });
+  mirror();
+</script>

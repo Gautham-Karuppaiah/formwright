@@ -1,0 +1,130 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A slow form whose fields depend on each other</title>
+<!--
+Traits:
+  - the form itself appears 1.5-2.5 s after the page loads (a spinner first)
+  - every change blocks the page's main thread for about 700 ms (a heavy page)
+  - a type-to-search country box whose results come 1-2.5 s after typing; on odd seeds the list says aria-busy,
+    on even seeds it shows nothing at all until the results arrive
+  - the state question is disabled until a country is chosen; choosing one redraws the state question (new
+    elements, so refs read before are stale) and enables it about 800 ms later, with options loaded then
+  - the city box offers suggestions only once a state is chosen
+  - choosing a country sets the phone code select by itself (redrawn as a new element), so the answer is already
+    there when the tool reaches it
+  - a salary box that writes Indian digit grouping when left ("5,00,000") and keeps the plain number
+All questions are filled in one call with refs from one snapshot. What each would send is in HARD.sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 22px; width: 480px; position: relative; }
+  .label { margin-bottom: 4px; }
+  .q input, .q select { width: 320px; font: inherit; padding: 4px; }
+  .list { position: absolute; z-index: 5; background: #fff; border: 1px solid #555; width: 330px; max-height: 220px; overflow-y: auto; }
+  .list [role=option] { padding: 5px 8px; cursor: pointer; }
+  .list [role=option]:hover { background: #dde; }
+  .spin { font-size: 20px; color: #666; }
+</style>
+<div class="spin" id="spin">Loading application…</div>
+<form id="form" onsubmit="return false" hidden></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const COUNTRIES = ['Bangladesh', 'Bhutan', 'India', 'Indonesia', 'Malaysia', 'Nepal', 'Singapore', 'Sri Lanka'];
+  const STATES = { India: ['Andhra Pradesh', 'Karnataka', 'Kerala', 'Maharashtra', 'Tamil Nadu', 'Telangana'],
+    'Sri Lanka': ['Central', 'Western'], Nepal: ['Bagmati'], Malaysia: ['Selangor'] };
+  const CITIES = { 'Tamil Nadu': ['Chennai', 'Coimbatore', 'Madurai'], Karnataka: ['Bengaluru', 'Mysuru'] };
+  const CODES = ['+1 (United States)', '+44 (United Kingdom)', '+60 (Malaysia)', '+65 (Singapore)', '+91 (India)', '+94 (Sri Lanka)', '+977 (Nepal)'];
+  const CODE_OF = { India: '+91 (India)', Malaysia: '+60 (Malaysia)', Singapore: '+65 (Singapore)', 'Sri Lanka': '+94 (Sri Lanka)', Nepal: '+977 (Nepal)' };
+  const busyAttr = HARD.seed % 2 === 1;
+  const st = { country: '', state: '', city: '', code: '', salary: '' };
+  const heavy = () => { const t = Date.now() + 700; while (Date.now() < t) { } };
+  let uid = 0;
+
+  // a type-to-search box over a list from the "server"; o.items() gives what the server knows now
+  function search(label, o) {
+    const { body, labelId, box } = HARD.q(o.parent, label);
+    const inp = document.createElement('input'); inp.id = 's' + (++uid); inp.autocomplete = 'off';
+    inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-autocomplete', 'list'); inp.setAttribute('aria-expanded', 'false');
+    inp.setAttribute('aria-labelledby', labelId); inp.setAttribute('aria-controls', 'sl' + uid);
+    inp.value = st[o.key];
+    if (o.disabled) { inp.disabled = true; inp.placeholder = o.disabledText; }
+    body.append(inp);
+    let list = null, ticket = 0;
+    const close = () => { list?.remove(); list = null; inp.setAttribute('aria-expanded', 'false'); };
+    const ask = () => {
+      const t = ++ticket;
+      if (busyAttr) {
+        if (!list) { list = document.createElement('div'); list.className = 'list'; list.id = inp.getAttribute('aria-controls'); list.setAttribute('role', 'listbox'); box.append(list); inp.setAttribute('aria-expanded', 'true'); }
+        list.setAttribute('aria-busy', 'true'); list.innerHTML = '<div>Searching…</div>';
+      }
+      setTimeout(() => {
+        if (t !== ticket || document.activeElement !== inp) return;
+        const f = inp.value.trim().toLowerCase();
+        const hits = o.items().filter(x => !f || x.toLowerCase().includes(f));
+        if (!list) { list = document.createElement('div'); list.className = 'list'; list.id = inp.getAttribute('aria-controls'); list.setAttribute('role', 'listbox'); box.append(list); inp.setAttribute('aria-expanded', 'true'); }
+        list.removeAttribute('aria-busy');
+        list.innerHTML = '';
+        for (const h of hits) {
+          const op = document.createElement('div'); op.setAttribute('role', 'option'); op.textContent = h;
+          op.addEventListener('mousedown', e => e.preventDefault());
+          op.addEventListener('click', () => { inp.value = h; close(); o.pick(h); });
+          list.append(op);
+        }
+        if (!hits.length) list.innerHTML = '<div>No matches</div>';
+      }, HARD.between(o.slow ? 1000 : 400, o.slow ? 2500 : 900));
+    };
+    inp.addEventListener('input', () => { if (st[o.key]) { st[o.key] = ''; HARD.send(label, ''); } ask(); });
+    inp.addEventListener('focus', ask);
+    inp.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    inp.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== inp) { close(); if (!st[o.key]) inp.value = ''; } }, 150));
+    return box;
+  }
+
+  const slots = {};
+  const slot = name => { const d = document.createElement('div'); form.append(d); slots[name] = d; return d; };
+
+  function country() {
+    slots.country.replaceChildren();
+    search('Country', { parent: slots.country, key: 'country', slow: true, items: () => COUNTRIES, pick: h => {
+      heavy(); st.country = h; HARD.send('Country', h);
+      st.state = ''; st.city = ''; HARD.send('State', ''); HARD.send('City', '');
+      state(true); city();
+      setTimeout(() => state(false), 800);
+      st.code = CODE_OF[h] || ''; HARD.send('Phone country code', st.code); code();
+    } });
+  }
+  function state(wait) {
+    slots.state.replaceChildren();
+    search('State', { parent: slots.state, key: 'state', disabled: wait || !st.country, disabledText: 'Choose a country first',
+      items: () => STATES[st.country] || [], pick: h => { heavy(); st.state = h; HARD.send('State', h); st.city = ''; HARD.send('City', ''); city(); } });
+  }
+  function city() {
+    slots.city.replaceChildren();
+    search('City', { parent: slots.city, key: 'city', items: () => CITIES[st.state] || [], pick: h => { heavy(); st.city = h; HARD.send('City', h); } });
+  }
+  function code() {
+    slots.code.replaceChildren();
+    const { body, labelId } = HARD.q(slots.code, 'Phone country code');
+    const s = document.createElement('select'); s.setAttribute('aria-labelledby', labelId);
+    s.innerHTML = '<option value="">Select…</option>' + CODES.map(c => `<option${c === st.code ? ' selected' : ''}>${c}</option>`).join('');
+    s.addEventListener('change', () => { heavy(); st.code = s.value; HARD.send('Phone country code', s.value); });
+    body.append(s);
+  }
+  function salary() {
+    const { body, labelId } = HARD.q(slots.salary, 'Expected salary (per year, INR)');
+    const inp = document.createElement('input'); inp.setAttribute('aria-labelledby', labelId); inp.inputMode = 'numeric';
+    const group = n => { const s = String(n); if (s.length <= 3) return s; const last = s.slice(-3); return s.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + last; };
+    inp.addEventListener('focus', () => { inp.value = st.salary; });
+    inp.addEventListener('input', () => { st.salary = inp.value.replace(/\D/g, ''); HARD.send('Expected salary (per year, INR)', st.salary); });
+    inp.addEventListener('blur', () => { heavy(); if (st.salary) inp.value = group(st.salary); });
+    body.append(inp);
+  }
+
+  setTimeout(() => {
+    for (const n of ['country', 'state', 'city', 'code', 'salary']) slot(n);
+    country(); state(false); city(); code(); salary();
+    document.getElementById('spin').remove();
+    form.hidden = false;
+  }, HARD.between(1500, 2500));
+</script>

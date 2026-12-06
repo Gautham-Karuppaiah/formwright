@@ -74,6 +74,13 @@ Work in as few tool calls as you can. Fill every field you can see in one browse
 control repeats (a dropdown that needs open, type and pick; rows of a list), do the first one by hand to learn how it
 works, then do the rest the same way. Take a snapshot only when you need to see the page again."""
 
+WORKDAY_NOTE = """
+On a Workday application, use mcp__pw__workday_read_page to read the fields. Answer from the applicant's files and call
+mcp__pw__workday_fill_page with the answers for that page. Fix refused or unsuccessful answers using the returned reasons
+and options, then use mcp__pw__workday_save_continue. Handle any save errors and repeat on the next page. Stop at Review.
+If your task starts with the questions already open, report a return to sign-in as a page_or_tools issue.
+"""
+
 CLI_NOTE = """
 Your browser is playwright-cli, run through Bash; its guide follows. Each command saves the page snapshot to a file
 and prints the file's path; read it when you need to see the page.
@@ -254,6 +261,9 @@ def _pw_entry(mcp_args, mcp_env=None):
 def _cmd(text, model, mcp_args, budget, submit=False, settings=None, grep=False, mcp_env=None, pw=None):
     """pw: a ready browser server entry (a relay's) instead of one started for this session from mcp_args."""
     system = (SUBMIT_SYSTEM if submit else SYSTEM) + (LEAN_NOTE if LEAN else "")
+    if SERVER == "formwright" and {"workday_read_page", "workday_fill_page", "workday_save_continue"} <= set(
+            (os.environ.get("FORMWRIGHT_MCP_TOOLS") or "").split(",")):
+        system += WORKDAY_NOTE
     if SERVER == "cli":
         skill = _cli()[1]
         allowed = ["Bash(playwright-cli:*)", "Read", "Grep", "Glob"]
@@ -308,8 +318,8 @@ def run(url, model, d, mail_url, timeout, submit=False):
     return job
 
 
-def _chrome(d):
-    """A headless Chrome of our own that outlives each session attached to it: (process, CDP endpoint)."""
+def _chrome(d, *, headless=True, args=()):
+    """Start a Chrome that outlives each session attached to it: (process, CDP endpoint)."""
     prof = d / "chrome-profile"
     # on PATH, else where the installers put it (Windows and macOS don't add Chrome to PATH)
     usual = [Path(os.environ.get(v, "-")) / "Google/Chrome/Application/chrome.exe" for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
@@ -319,8 +329,9 @@ def _chrome(d):
     if not binary:
         raise RuntimeError("split runs need Chrome on PATH")
     # basic password store + mock keychain: a desktop keyring would otherwise ask to unlock a wallet
-    p = subprocess.Popen([binary, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={prof}", "--no-first-run",
-                          "--password-store=basic", "--use-mock-keychain", "about:blank"],
+    p = subprocess.Popen([binary, *(["--headless=new"] if headless else []), "--remote-debugging-port=0",
+                          f"--user-data-dir={prof}", "--no-first-run", "--password-store=basic",
+                          "--use-mock-keychain", *args, "about:blank"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     port_file = prof / "DevToolsActivePort"
     for _ in range(200):
@@ -384,3 +395,5 @@ def _split_run(text, model, d, timeout, submit):
     finally:
         stack.close()
         _kill_tree(chrome)
+        # the profile served only this run's browser, which is gone now
+        shutil.rmtree(d / "chrome-profile", ignore_errors=True)

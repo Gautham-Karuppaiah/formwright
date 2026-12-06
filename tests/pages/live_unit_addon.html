@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>An experience question drawn as a number box and a month list, each with a read-only unit box</title>
+<!--
+Traits:
+  - one question, "Experience (in years)": a labelled number box followed by a read-only text box that only shows
+    the unit "Years", then a native select of months 0-11 with no label of its own, followed by a read-only text box
+    showing "Months"
+  - the unit boxes do nothing when pressed or typed into; they are never sent
+  - the months select is the only control that holds the months
+What each would send is in HARD.sent: "Experience (in years)" (years) and "Months" (the select).
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 22px; width: 520px; }
+  .label { margin-bottom: 4px; }
+  .grp { display: inline-flex; margin-right: 12px; }
+  .grp input, .grp select { font: inherit; padding: 6px; width: 70px; }
+  .grp input[readonly] { background: #eee; width: 60px; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const { body, labelId } = HARD.q(form, 'Experience (in years)');
+  HARD.sent['Months'] = '1'; HARD.mirror();
+  const years = document.createElement('input'); years.setAttribute('aria-labelledby', labelId); years.inputMode = 'numeric';
+  years.addEventListener('input', () => HARD.send('Experience (in years)', years.value));
+  const yu = document.createElement('input'); yu.readOnly = true; yu.value = 'Years'; yu.tabIndex = -1;
+  const g1 = document.createElement('span'); g1.className = 'grp'; g1.append(years, yu);
+  const months = document.createElement('select');
+  months.innerHTML = [...Array(12).keys()].map(n => `<option${n === 1 ? ' selected' : ''}>${n}</option>`).join('');
+  months.addEventListener('change', () => HARD.send('Months', months.value));
+  const mu = document.createElement('input'); mu.readOnly = true; mu.value = 'Months'; mu.tabIndex = -1;
+  const g2 = document.createElement('span'); g2.className = 'grp'; g2.append(months, mu);
+  body.append(g1, g2);
+</script>

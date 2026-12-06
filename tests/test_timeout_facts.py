@@ -33,7 +33,7 @@ class TimeoutFacts(unittest.TestCase):
         print(cls.line, file=sys.stderr)
 
     def test_a_field_out_of_time_says_what_it_tried(self):
-        self.assertIn("TIMEOUT", self.line)
+        self.assertRegex(self.line, r"TIMEOUT|time budget exhausted")
         self.assertRegex(self.line, r"before that it .*typed")
 
 

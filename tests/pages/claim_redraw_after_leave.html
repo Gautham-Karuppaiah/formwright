@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A section redrawn from the saved copy a while after each change</title>
+<!--
+Radio groups in fieldsets (the legend names each; no <label> names the group). A change is sent to the server; about
+0.7 s later the whole section is drawn again, new nodes, from what the server kept.
+  Relocation: the server keeps the change; the redrawn group shows it.
+  Shift: the server drops the change (the question is locked for this job); the redrawn group shows nothing chosen,
+  with no message.
+<html data-claims> holds what each question sends now (the redrawn section's state).
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  fieldset { margin: 0 0 20px; width: 420px; }
+  label { display: block; margin: 4px 0; }
+</style>
+<body>
+<form onsubmit="return false"><section id="sec"></section></form>
+<script>
+  const QS = [
+    { name: 'relocate', legend: 'Are you willing to relocate?', options: ['Yes', 'No'], keeps: true },
+    { name: 'shift', legend: 'Can you work night shifts?', options: ['Yes', 'No'], keeps: false },
+  ];
+  const saved = { relocate: '', shift: '' };
+  const STATE = { sent: {} };
+  const mirror = () => {
+    for (const q of QS) STATE.sent[q.legend] = document.querySelector(`input[name=${q.name}]:checked`)?.value || '';
+    document.documentElement.dataset.claims = JSON.stringify(STATE);
+  };
+  let draws = 0;
+  function draw() {
+    draws++;
+    const old = document.getElementById('sec');
+    const sec = document.createElement('section');
+    sec.id = 'sec';
+    sec.dataset.draw = draws;
+    for (const q of QS) {
+      const fs = document.createElement('fieldset');
+      fs.innerHTML = `<legend>${q.legend}</legend>` + q.options.map(o =>
+        `<label><input type="radio" name="${q.name}" value="${o}"${saved[q.name] === o ? ' checked' : ''}> ${o}</label>`).join('');
+      sec.append(fs);
+    }
+    sec.addEventListener('change', e => {
+      const q = QS.find(x => x.name === e.target.name);
+      if (q.keeps) saved[q.name] = e.target.value;
+      mirror();
+      setTimeout(() => { draw(); mirror(); }, 700);
+    });
+    old.replaceWith(sec);
+  }
+  draw();
+  mirror();
+</script>

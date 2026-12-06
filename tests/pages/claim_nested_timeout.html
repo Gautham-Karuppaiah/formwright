@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8"><title>A picker with a child search</title>
+<button type="button" aria-label="School" aria-haspopup="listbox" onclick="openSearch()">Choose school</button>
+<script>
+function openSearch() {
+  if (document.getElementById('search')) return;
+  const panel = document.createElement('div');
+  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'School picker');
+  panel.innerHTML = '<label>Search schools <input id="search" type="search"></label><div role="status">Searching schools</div>';
+  document.body.append(panel); document.getElementById('search').focus();
+}
+</script>

@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dropdowns under a hint that names the answer words</title>
+<!--
+Each question: a label, a plain hint line beside it (not tied to the box by aria-describedby) and an empty
+type-to-search dropdown (a combobox input; the chosen option shows in a box beside it; a hidden input holds what the
+form sends). The hint names "Yes" and "No", but the options are worded otherwise:
+  Sponsorship: "Yes, now", "Yes, in the future", "Not required"; the answer "No" is none of them.
+  Relocation: "Yes, within India", "Yes, anywhere"; the answer "Yes" fits two of them.
+So nothing can be chosen, and the hint still reads the answer word. <html data-claims> holds what each question sends.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 28px; width: 420px; }
+  .hint { color: #555; font-size: 13px; margin: 2px 0 6px; }
+  .control { display: flex; border: 1px solid #888; padding: 4px; position: relative; }
+  .value { padding: 2px 4px; }
+  .control input { border: 0; outline: 0; flex: 1; font: inherit; }
+  [role=listbox] { position: absolute; left: 0; right: 0; top: 100%; border: 1px solid #888; background: #fff; z-index: 2; }
+  [role=option] { padding: 4px 8px; cursor: pointer; }
+  [role=option]:hover { background: #def; }
+</style>
+<body>
+<form id="form" onsubmit="return false"></form>
+<script>
+  const STATE = { sent: {} };
+  const mirror = () => { document.documentElement.dataset.claims = JSON.stringify(STATE); };
+  function combo(label, hint, options) {
+    const n = Object.keys(STATE.sent).length + 1;
+    STATE.sent[label] = '';
+    const q = document.createElement('div');
+    q.className = 'q';
+    q.innerHTML = `<label id="l${n}" for="c${n}">${label}</label><div class="hint">${hint}</div>
+      <div class="control"><div class="value"></div><input id="c${n}" role="combobox" aria-autocomplete="list"
+      aria-expanded="false" aria-controls="lb${n}" autocomplete="off"><input type="hidden" name="q${n}"></div>`;
+    document.getElementById('form').append(q);
+    const input = q.querySelector('[role=combobox]'), shown = q.querySelector('.value'), hidden = q.querySelector('[type=hidden]');
+    const control = q.querySelector('.control');
+    let list = null;
+    const close = () => { if (list) { list.remove(); list = null; } input.setAttribute('aria-expanded', 'false'); };
+    const open = () => {
+      close();
+      const t = input.value.trim().toLowerCase();
+      const fit = options.filter(o => !t || o.toLowerCase().includes(t));
+      list = document.createElement('div');
+      list.setAttribute('role', 'listbox'); list.id = `lb${n}`;
+      if (!fit.length) list.innerHTML = '<div class="none">No options</div>';
+      for (const o of fit) {
+        const d = document.createElement('div');
+        d.setAttribute('role', 'option'); d.textContent = o;
+        d.addEventListener('mousedown', e => {
+          e.preventDefault();
+          shown.textContent = o; hidden.value = o; STATE.sent[label] = o; mirror();
+          input.value = ''; close();
+        });
+        list.append(d);
+      }
+      control.append(list);
+      input.setAttribute('aria-expanded', 'true');
+    };
+    input.addEventListener('focus', open);
+    input.addEventListener('click', open);
+    input.addEventListener('input', open);
+    input.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    input.addEventListener('blur', () => { input.value = ''; close(); });
+  }
+  combo('Will you require visa sponsorship?', 'Yes/No', ['Yes, now', 'Yes, in the future', 'Not required']);
+  combo('Are you willing to relocate?', 'Yes or No', ['Yes, within India', 'Yes, anywhere']);
+  mirror();
+</script>

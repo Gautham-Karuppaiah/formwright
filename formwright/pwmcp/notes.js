@@ -6,10 +6,10 @@
 // a ref carries it as _ariaRef. Two uses:
 //   NOTES(refs)             -> {ref: [note, ...]} for the refs asked about (the snapshot's notes)
 //   NOTES(element, role)    -> that element's facts, as data (formwright_fill)
-const NOTES = function (a, b) {
-  const clean = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+const { inPage } = require('./page');
+const NOTES = inPage(function (a, b) {
   const byId = (el, id) => el.getRootNode().getElementById?.(id) || document.getElementById(id);
-  const textOf = (el, ids) => clean((ids || '').split(/\s+/).filter(Boolean).map(id => byId(el, id)?.innerText || '').join(' '));
+  const textOf = (el, ids) => D.clean((ids || '').split(/\s+/).filter(Boolean).map(id => byId(el, id)?.innerText || '').join(' '));
   const RANGE = new Set(['slider', 'spinbutton', 'scrollbar', 'progressbar', 'meter']);
   function facts(el, role) {
     const attr = n => el.getAttribute(n);
@@ -29,7 +29,7 @@ const NOTES = function (a, b) {
     if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.maxLength >= 0) f.maxlength = el.maxLength;
     // a text box that is not an input box: the snapshot drops text sitting directly inside it
     if (role === 'textbox' && !native) {
-      const direct = clean([...el.childNodes].filter(c => c.nodeType === Node.TEXT_NODE).map(c => c.nodeValue).join(' '));
+      const direct = D.clean([...el.childNodes].filter(c => c.nodeType === Node.TEXT_NODE).map(c => c.nodeValue).join(' '));
       if (direct) f.text = direct;
       if (attr('aria-placeholder')) f.placeholder = attr('aria-placeholder');
     }
@@ -42,7 +42,7 @@ const NOTES = function (a, b) {
     if (attr('aria-multiselectable') === 'true' || (el instanceof HTMLSelectElement && el.multiple)) f.multiselectable = true;
     // a native select's option headings (optgroup): its option lines carry no ref, so the select names them
     if (el.tagName === 'SELECT' && el.querySelector('optgroup'))
-      f.groups = [...el.querySelectorAll('optgroup')].map(g => `${clean(g.label)}: ${[...g.querySelectorAll('option')].map(o => clean(o.text)).join(', ')}`);
+      f.groups = [...el.querySelectorAll('optgroup')].map(g => `${D.clean(g.label)}: ${[...g.querySelectorAll('option')].map(o => D.clean(o.text)).join(', ')}`);
     if (attr('aria-pressed') === 'false') f.pressed = false;
     if (attr('aria-expanded') === 'false') f.expanded = false;
     // loading: the element, or the list it names as its popup
@@ -51,7 +51,7 @@ const NOTES = function (a, b) {
     const cur = attr('aria-current');
     if (cur && cur !== 'false') f.current = cur === 'true' ? 'yes' : cur;
     if (attr('aria-modal') === 'true') f.modal = true;
-    const desc = textOf(el, attr('aria-describedby')) || clean(attr('aria-description'));
+    const desc = textOf(el, attr('aria-describedby')) || D.clean(attr('aria-description'));
     if (desc) f.description = desc;
     if (attr('aria-invalid') && attr('aria-invalid') !== 'false') {
       const err = textOf(el, attr('aria-errormessage'));
@@ -74,7 +74,7 @@ const NOTES = function (a, b) {
     delete f.activedescendant;
     return f;
   }
-  const q = s => JSON.stringify(clean(s).slice(0, 150));
+  const q = s => JSON.stringify(D.clean(s).slice(0, 150));
   const wanted = new Set(a);
   const out = {};
   const add = (ref, note) => (out[ref] = out[ref] || []).push(note);
@@ -125,7 +125,7 @@ const NOTES = function (a, b) {
   // style rules themselves (a selector with :hover / :focus-within / :focus followed by a descendant part).
   function revealed(all, wanted) {
     const HAS = /:(hover|focus-within|focus)\b/, PSEUDOS = /:(hover|focus-within|focus)\b/g;
-    const CONTROL = 'button, a[href], input, select, textarea, [role=button], [role=link], [role=menuitem], [role=checkbox], [role=switch]';
+    const CONTROL = D.ACTS;
     const shows = st => st.visibility === 'visible' || (st.display && st.display !== 'none') || (st.opacity && +st.opacity > 0);
     const hidden = x => { const c = getComputedStyle(x); return c.visibility === 'hidden' || c.display === 'none' || +c.opacity === 0; };
     const roots = [document, ...all.filter(e => e.shadowRoot).map(e => e.shadowRoot)];
@@ -170,7 +170,7 @@ const NOTES = function (a, b) {
     }
     return found;
   }
-};
+});
 
 // The snapshot text with the notes written in before each line's ref. Never fails the snapshot: a frame that
 // can't be read gets no notes.

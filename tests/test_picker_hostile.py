@@ -77,7 +77,7 @@ class HostilePicker(unittest.TestCase):
         line = self.reply("Office")
         self.assertEqual(self.sent[2], "Chennai office", line)
         self.assertTrue(line.startswith("UNSURE "), line)
-        self.assertIn('picked "Chennai office"', line)
+        self.assertRegex(line, r'picked (?:the suggestion )?"Chennai office"')
 
 
 if __name__ == "__main__":

@@ -1,0 +1,160 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dates entered in parts, masked boxes and boxes that reformat</title>
+<!--
+Traits:
+  - a month/year date drawn as two spinbuttons inside a group; each part is an input the page controls: it takes
+    digits only from real key presses (a value set by script is put back at once), draws its value in a separate
+    element, and the group's live line says "current value is MM/YYYY"
+  - the part drawn first moves the focus to the other by itself once it is complete (month: two digits or one digit
+    above 1; year: four digits typed)
+  - a part keeps its own cursor at its end: digits typed into a part that already holds a value shift in from the
+    right (2019, then 2 0 2 6 -> 2026; only "26" -> 1926); Backspace empties it
+  - one date starts filled ("03/2019") and is to be changed; on even seeds the year part comes first
+  - a masked box that takes only digit keys and writes "MM/YYYY" itself, slash included
+  - a box that reformats a date when left ("14/10/2003" -> "14 Oct 2003") and keeps the ISO date
+  - a native date box
+What each question would send is in HARD.sent; a part's own value is kept under "<date> month" / "<date> year".
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 22px; width: 520px; }
+  .label { margin-bottom: 4px; }
+  .date { display: inline-flex; border: 1px solid #777; padding: 4px 6px; gap: 2px; }
+  .part { position: relative; display: inline-block; }
+  .part input { position: absolute; inset: 0; opacity: 0; width: 100%; border: 0; padding: 0; font: inherit; cursor: text; }
+  .part .show { display: inline-block; min-width: 2.2em; text-align: center; }
+  .part.focus .show { background: #cde; }
+  .live { font-size: 12px; color: #666; }
+  .err { color: #b00; font-size: 13px; }
+  input.mask, input.dob { width: 160px; font: inherit; padding: 4px; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const yearFirst = HARD.seed % 2 === 0;
+  let uid = 0;
+
+  function partsDate(label, start) {
+    const { body, labelId } = HARD.q(form, label);
+    const g = document.createElement('div'); g.className = 'date'; g.setAttribute('role', 'group'); g.setAttribute('aria-labelledby', labelId);
+    body.append(g);
+    const live = document.createElement('div'); live.className = 'live'; live.setAttribute('aria-live', 'polite'); body.append(live);
+    const st = { month: start ? start[0] : '', year: start ? start[1] : '' };
+    const parts = {};
+    const sync = () => {
+      for (const k of ['month', 'year']) {
+        const p = parts[k], v = st[k];
+        p.inp.value = v; p.show.textContent = v || (k === 'month' ? 'MM' : 'YYYY');
+        p.inp.setAttribute('aria-valuetext', v || (k === 'month' ? 'MM' : 'YYYY'));
+        if (v) p.inp.setAttribute('aria-valuenow', String(+v)); else p.inp.removeAttribute('aria-valuenow');
+      }
+      live.textContent = `current value is ${st.month || 'MM'}/${st.year || 'YYYY'}`;
+      HARD.send(label + ' month', st.month); HARD.send(label + ' year', st.year);
+      HARD.send(label, st.month && st.year ? `${st.month}/${st.year}` : '');
+    };
+    const make = k => {
+      const w = document.createElement('span'); w.className = 'part';
+      const inp = document.createElement('input'); inp.type = 'text'; inp.id = `dp${++uid}`;
+      inp.setAttribute('role', 'spinbutton'); inp.setAttribute('aria-label', k === 'month' ? 'Month' : 'Year');
+      inp.setAttribute('aria-valuemin', k === 'month' ? '1' : '1900'); inp.setAttribute('aria-valuemax', k === 'month' ? '12' : '2100');
+      inp.inputMode = 'numeric'; inp.autocomplete = 'off';
+      const show = document.createElement('span'); show.className = 'show'; show.setAttribute('aria-hidden', 'true');
+      w.append(show, inp);
+      parts[k] = { inp, show, w };
+      let buf = '', typed = 0;
+      inp.addEventListener('focus', () => { w.classList.add('focus'); buf = ''; typed = 0; });
+      inp.addEventListener('blur', () => { w.classList.remove('focus'); if (k === 'month' && buf === '1') { st.month = '01'; } buf = ''; sync(); });
+      // a value put in by script, not by keys: the page's own state wins
+      inp.addEventListener('input', () => sync());
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Tab') return;
+        e.preventDefault();
+        if (e.key === 'Backspace' || e.key === 'Delete') { st[k] = ''; buf = ''; return sync(); }
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          const d = e.key === 'ArrowUp' ? 1 : -1;
+          if (k === 'month') st.month = String(((+(st.month || 0) - 1 + d + 12) % 12) + 1).padStart(2, '0');
+          else st.year = String((+(st.year || new Date().getFullYear())) + d);
+          return sync();
+        }
+        if (!/^\d$/.test(e.key)) return;
+        if (k === 'month') {
+          buf += e.key;
+          if (buf.length === 1 && +buf > 1) buf = '0' + buf;
+          if (buf.length === 2) {
+            if (+buf >= 1 && +buf <= 12) { st.month = buf; sync(); buf = ''; const nx = yearFirst ? null : parts.year.inp; if (nx) nx.focus(); }
+            else buf = '';
+          } else { parts.month.show.textContent = buf; }
+        } else {
+          // the cursor sits at the end: a digit shifts in from the right of what the part holds
+          typed++;
+          const base = buf ? buf : (st.year || '');
+          buf = (base + e.key).slice(-4);
+          if (buf.length === 4) { st.year = buf; sync(); if (yearFirst && typed >= 4) parts.month.inp.focus(); }
+          else parts.year.show.textContent = buf;
+        }
+      });
+      return w;
+    };
+    const m = make('month'), y = make('year');
+    const slash = document.createElement('span'); slash.textContent = '/'; slash.setAttribute('aria-hidden', 'true');
+    if (yearFirst) g.append(y, slash, m); else g.append(m, slash, y);
+    sync();
+  }
+
+  partsDate('Start date');
+  partsDate('From', ['03', '2019']);
+
+  // a masked box: digit keys only, the page writes the slash
+  {
+    const label = 'Graduation date';
+    const { body, labelId } = HARD.q(form, label);
+    const inp = document.createElement('input'); inp.className = 'mask'; inp.placeholder = 'MM/YYYY'; inp.setAttribute('aria-labelledby', labelId);
+    body.append(inp);
+    let digits = '';
+    const draw = () => {
+      inp.value = digits.length > 2 ? digits.slice(0, 2) + '/' + digits.slice(2) : digits;
+      HARD.send(label, digits.length === 6 && +digits.slice(0, 2) >= 1 && +digits.slice(0, 2) <= 12 ? inp.value : '');
+    };
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Tab' || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      if (e.key === 'Backspace') digits = digits.slice(0, -1);
+      else if (/^\d$/.test(e.key) && digits.length < 6) digits += e.key;
+      draw();
+    });
+    inp.addEventListener('input', draw);    // pasted or scripted text: the mask's own state wins
+  }
+
+  // a box that reformats a date when left and keeps the ISO date
+  {
+    const label = 'Date of birth';
+    const { body, labelId, err } = HARD.q(form, label);
+    const inp = document.createElement('input'); inp.className = 'dob'; inp.placeholder = 'DD/MM/YYYY'; inp.setAttribute('aria-labelledby', labelId);
+    body.append(inp);
+    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    inp.addEventListener('focus', () => { const m = HARD.sent[label].match(/^(\d{4})-(\d\d)-(\d\d)$/); if (m) inp.value = `${m[3]}/${m[2]}/${m[1]}`; });
+    inp.addEventListener('blur', () => {
+      const m = inp.value.trim().match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+      if (!m || +m[2] < 1 || +m[2] > 12 || +m[1] < 1 || +m[1] > 31) {
+        HARD.send(label, '');
+        if (inp.value.trim()) setTimeout(() => { err.textContent = 'Enter the date as DD/MM/YYYY.'; }, 500);
+        return;
+      }
+      err.textContent = '';
+      HARD.send(label, `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`);
+      inp.value = `${+m[1]} ${MON[+m[2] - 1]} ${m[3]}`;
+    });
+  }
+
+  // a native date box
+  {
+    const label = 'Available from';
+    const { body, labelId } = HARD.q(form, label);
+    const inp = document.createElement('input'); inp.type = 'date'; inp.setAttribute('aria-labelledby', labelId);
+    inp.addEventListener('change', () => HARD.send(label, inp.value));
+    inp.addEventListener('input', () => HARD.send(label, inp.value));
+    body.append(inp);
+  }
+</script>

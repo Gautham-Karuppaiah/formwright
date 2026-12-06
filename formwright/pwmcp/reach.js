@@ -4,21 +4,20 @@
 // acts on a snapshot ref resolves it through Tab.targetLocators; the key tools type into whatever has focus;
 // formwright_fill makes the same check itself (it also finds fields by label, past this path).
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { inPage } = require('./page');
 
 const WHY = 'this box stays hidden or outside the window even scrolled into view, where no person can see or reach it; nothing was typed into it';
 
 // In the page: '' when a person can reach the element, else why not. Only boxes a person types into are checked (a
 // styled checkbox, radio or list often keeps its native control hidden under a visible stand-in, and choosing
 // through that control picks what the stand-in shows).
-const UNREACHABLE = function (e) {
-  const typing = e instanceof HTMLTextAreaElement || e.isContentEditable ||
-    (e instanceof HTMLInputElement && !/^(checkbox|radio|button|submit|reset|image|file|hidden|range|color)$/.test(e.type));
-  if (!typing) return '';
+const UNREACHABLE = inPage(function (e) {
+  if (!D.typing(e)) return '';
   if (!e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return 'hidden';
   const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
   if (!r.width || !r.height || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'outside';
   return '';
-};
+});
 
 // After scrolling it into view: whether a person could not reach this element.
 async function unreachable(handle) {

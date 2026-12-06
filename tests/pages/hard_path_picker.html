@@ -1,0 +1,180 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pickers that open a panel with its own search box and nested lists</title>
+<!--
+Traits (all questions use the same widget, each with its own tree):
+  - the field is a button that says it opens a list; a click opens a panel drawn at the end of the page (outside the
+    question) and moves the focus into the panel's own search box
+  - the panel's list is loaded from a "server": each level arrives 300-1200 ms after it is asked for, with a
+    "Loading" row; on some seeds the list says aria-busy while loading, on others it says nothing
+  - an item with a sub-level is a category: a click on it chooses nothing, it replaces the list with its children
+    (a back row on top); long levels draw only about 10 rows and recycle those rows as the list scrolls
+  - the same item name sits under two categories ("LinkedIn"); a bare name that is not unique must not be picked blind
+  - typing in the search box searches every level and lists leaves flat, each with its category under it
+  - a pick closes the panel; the button shows the picked name only about 400 ms later
+  - Escape closes the panel and chooses nothing
+What each question would send is the full path of the picked leaf ("Job Board › Naukri") in HARD.sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 22px; width: 460px; }
+  .label { margin-bottom: 4px; }
+  .pickbtn { min-width: 260px; text-align: left; padding: 5px 8px; background: #fff; border: 1px solid #777; }
+  .panel { position: absolute; background: #fff; border: 1px solid #333; width: 320px; box-shadow: 0 2px 8px #0004; z-index: 10; }
+  .panel input { width: 296px; margin: 6px; font: inherit; }
+  .lb { height: 300px; overflow-y: auto; position: relative; }
+  .row { position: absolute; left: 0; right: 0; height: 30px; line-height: 30px; padding: 0 8px; cursor: pointer; box-sizing: border-box; white-space: nowrap; overflow: hidden; }
+  .row.search { height: 44px; line-height: 18px; padding-top: 4px; }
+  .row small { display: block; color: #666; }
+  .row:hover { background: #eef; }
+  .back { height: 30px; line-height: 30px; padding: 0 8px; font-weight: bold; cursor: pointer; border-bottom: 1px solid #ccc; }
+  .loading { padding: 8px; color: #666; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const leafs = names => Object.fromEntries(names.map(n => [n, null]));
+  const filler = [];
+  for (let i = 1; i <= 58; i++) filler.push(`Careers Hub ${String(i).padStart(2, '0')}`);
+  const BOARDS = leafs([...filler, 'Foundit', 'Glassdoor', 'Indeed', 'Instahyre', 'LinkedIn', 'Monster', 'Naukri', 'Shine'].sort());
+  const COLLEGES = [];
+  for (let i = 1; i <= 30; i++) COLLEGES.push(`Campus Drive ${String(i).padStart(2, '0')}`);
+  const SOURCE = {
+    'Agency': leafs(['Recruiter Contacted Me', 'Staffing Agency']),
+    'Company Website': null,
+    'Employee Referral': null,
+    'Events': { 'Campus': leafs(COLLEGES), 'Job Fair': null, 'Webinar': null },
+    'Job Board': BOARDS,
+    'Social Media': leafs(['Facebook', 'Instagram', 'LinkedIn', 'X (Twitter)', 'YouTube']),
+  };
+  const PLACES = {
+    'Asia': { 'India': leafs(['Bengaluru', 'Chennai', 'Hyderabad', 'Pune']), 'Japan': leafs(['Osaka', 'Tokyo']), 'Singapore': null },
+    'Europe': { 'France': leafs(['Lyon', 'Paris']), 'Germany': leafs(['Berlin', 'Munich']) },
+    'North America': { 'Canada': leafs(['Toronto']), 'United States': leafs(['Austin', 'Chennai Township', 'New York']) },
+  };
+  const ROW = 30, SROW = 44, POOL = 10;
+  const busyAttr = HARD.seed % 2 === 1;          // odd seeds: the list says aria-busy while loading
+  const controls = HARD.seed % 2 === 0;          // even seeds: the button names its list
+  const chevronAttr = HARD.seed % 3 !== 0;       // most seeds: a category says it opens more; else only a glyph shows it
+  let uid = 0;
+
+  function leavesOf(tree, path = [], out = []) {
+    for (const [k, v] of Object.entries(tree)) v ? leavesOf(v, [...path, k], out) : out.push([...path, k]);
+    return out;
+  }
+
+  function picker(label, tree) {
+    const { body, labelId: lid } = HARD.q(form, label);
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'pickbtn'; btn.id = 'b' + (++uid);
+    btn.setAttribute('aria-haspopup', 'listbox'); btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-labelledby', `${lid} ${btn.id}`);
+    btn.textContent = 'Select One';
+    body.append(btn);
+    let panel = null, path = [], ticket = 0;
+
+    const close = () => { panel?.remove(); panel = null; path = []; btn.setAttribute('aria-expanded', 'false'); btn.removeAttribute('aria-controls'); };
+    const pick = full => {
+      close();
+      HARD.send(label, full.join(' › '));
+      setTimeout(() => { btn.textContent = full[full.length - 1]; }, 400);
+      btn.focus();
+    };
+    // one list of rows: only POOL row elements exist; scrolling gives them other items' text
+    const draw = (items, searchMode) => {
+      const lb = panel.querySelector('.lb');
+      lb.removeAttribute('aria-busy');
+      lb.innerHTML = '';
+      const h = searchMode ? SROW : ROW;
+      const top = path.length && !searchMode ? 30 : 0;
+      if (top) {
+        const b = document.createElement('div');
+        b.className = 'back'; b.textContent = '‹ ' + path[path.length - 1];
+        b.addEventListener('mousedown', e => e.preventDefault());
+        b.addEventListener('click', () => { path.pop(); load(); });
+        lb.append(b);
+      }
+      const space = document.createElement('div');
+      space.style.position = 'relative'; space.style.height = (items.length * h) + 'px';
+      lb.append(space);
+      if (!items.length) { const n = document.createElement('div'); n.className = 'loading'; n.textContent = 'No results'; lb.append(n); }
+      const pool = [];
+      for (let i = 0; i < Math.min(POOL, items.length); i++) {
+        const o = document.createElement('div');
+        o.setAttribute('role', 'option'); o.setAttribute('aria-selected', 'false'); o.className = 'row' + (searchMode ? ' search' : '');
+        o.addEventListener('mousedown', e => e.preventDefault());
+        o.addEventListener('click', () => { const it = items[+o.dataset.i]; it.act(); });
+        space.append(o); pool.push(o);
+      }
+      const paint = () => {
+        const first = Math.max(0, Math.min(items.length - pool.length, Math.floor((lb.scrollTop - top) / h)));
+        pool.forEach((o, k) => {
+          const i = first + k, it = items[i];
+          o.dataset.i = i; o.style.top = (i * h) + 'px';
+          o.innerHTML = '';
+          o.append(document.createTextNode(it.text + (it.more ? '  ›' : '')));
+          if (it.sub) { const s = document.createElement('small'); s.textContent = it.sub; o.append(s); }
+          if (it.more && chevronAttr) o.setAttribute('aria-haspopup', 'true'); else o.removeAttribute('aria-haspopup');
+        });
+      };
+      lb.onscroll = paint;
+      paint();
+    };
+    // ask the "server" for a level; only the newest answer is drawn
+    const load = () => {
+      const t = ++ticket;
+      const lb = panel.querySelector('.lb');
+      lb.innerHTML = '<div class="loading">Loading…</div>';
+      if (busyAttr) lb.setAttribute('aria-busy', 'true');
+      const at = [...path];
+      setTimeout(() => {
+        if (!panel || t !== ticket) return;
+        const lvl = at.reduce((n, k) => n[k], tree);
+        draw(Object.keys(lvl).map(k => ({ text: k, more: !!lvl[k],
+          act: () => lvl[k] ? (path.push(k), load()) : pick([...at, k]) })), false);
+      }, HARD.between(300, 1200));
+    };
+    const search = text => {
+      const t = ++ticket;
+      const lb = panel.querySelector('.lb');
+      lb.innerHTML = '<div class="loading">Searching…</div>';
+      if (busyAttr) lb.setAttribute('aria-busy', 'true');
+      setTimeout(() => {
+        if (!panel || t !== ticket) return;
+        const f = text.trim().toLowerCase();
+        if (!f) { path = []; return load(); }
+        const hits = leavesOf(tree).filter(p => p[p.length - 1].toLowerCase().includes(f));
+        draw(hits.map(p => ({ text: p[p.length - 1], sub: p.slice(0, -1).join(' / '), act: () => pick(p) })), true);
+      }, HARD.between(300, 1000));
+    };
+    const open = () => {
+      panel = document.createElement('div');
+      panel.className = 'panel';
+      const r = btn.getBoundingClientRect();
+      panel.style.left = (r.left + scrollX) + 'px'; panel.style.top = (r.bottom + scrollY + 2) + 'px';
+      const lbid = 'lb' + (++uid);
+      panel.innerHTML = `<input type="search" placeholder="Search" aria-label="Search" autocomplete="off"><div class="lb" role="listbox" id="${lbid}" aria-label="${label}"></div>`;
+      document.body.append(panel);
+      btn.setAttribute('aria-expanded', 'true');
+      if (controls) btn.setAttribute('aria-controls', lbid);
+      const s = panel.querySelector('input');
+      let deb;
+      s.addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(() => search(s.value), 250); });
+      s.addEventListener('keydown', e => { if (e.key === 'Escape') { close(); btn.focus(); } if (e.key === 'Enter') e.preventDefault(); });
+      s.focus();
+      load();
+    };
+    btn.addEventListener('click', () => panel ? close() : open());
+    btn.addEventListener('keydown', e => { if ((e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') && !panel) { e.preventDefault(); open(); } });
+    // a press outside the panel and the button closes it
+    document.addEventListener('mousedown', e => { if (panel && !panel.contains(e.target) && !btn.contains(e.target)) close(); }, true);
+  }
+
+  picker('How did you hear about us?', SOURCE);
+  picker('Referral source', SOURCE);
+  picker('Where did you see the ad?', SOURCE);
+  picker('Which network?', SOURCE);
+  picker('Preferred location', PLACES);
+  picker('Job site', SOURCE);
+</script>

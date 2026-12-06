@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Boxes drawn over, labels covered</title>
+<!--
+Every box is covered by a drawn stand-in, and each label's words are covered by a clear layer that does nothing,
+so neither the box nor its label's words can be clicked.
+  Employed: radios Yes / No. A click on the drawn stand-in chooses its radio.
+  Relocate: radios "Yes, I will relocate" / "No, I will not relocate". The drawn stand-in is a link: a click on it opens a notice and chooses nothing.
+  Updates: a checkbox. A click on the drawn stand-in ticks it.
+body data-opened counts links opened.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  fieldset { width: 420px; margin: 0 0 20px; }
+  .row { position: relative; height: 28px; }
+  .row input { position: absolute; left: 4px; top: 4px; margin: 0; }
+  .skin { position: absolute; left: 0; top: 0; width: 22px; height: 22px; background: #246; display: block; }
+  .row label { position: absolute; left: 32px; top: 4px; }
+  .cover { position: absolute; left: 28px; top: 0; width: 300px; height: 28px; }
+</style>
+<body data-opened="0">
+<fieldset><legend>Have you ever been employed by Acme?</legend>
+  <div class="row"><input type="radio" name="emp" id="emp-y" value="Yes"><span class="skin" data-for="emp-y"></span><label for="emp-y">Yes</label><div class="cover"></div></div>
+  <div class="row"><input type="radio" name="emp" id="emp-n" value="No"><span class="skin" data-for="emp-n"></span><label for="emp-n">No</label><div class="cover"></div></div>
+</fieldset>
+<fieldset><legend>Are you willing to relocate?</legend>
+  <div class="row"><input type="radio" name="rel" id="rel-y" value="Yes"><a href="#notice" class="skin"></a><label for="rel-y">Yes, I will relocate</label><div class="cover"></div></div>
+  <div class="row"><input type="radio" name="rel" id="rel-n" value="No"><a href="#notice" class="skin"></a><label for="rel-n">No, I will not relocate</label><div class="cover"></div></div>
+</fieldset>
+<fieldset><legend>Updates</legend>
+  <div class="row"><input type="checkbox" id="upd"><span class="skin" data-for="upd"></span><label for="upd">Send me updates</label><div class="cover"></div></div>
+</fieldset>
+<script>
+  const rec = () => {
+    const v = n => document.querySelector(`input[name=${n}]:checked`)?.value || '';
+    document.documentElement.dataset.rec = JSON.stringify({ emp: v('emp'), rel: v('rel'), upd: document.getElementById('upd').checked,
+                                                            opened: +document.body.dataset.opened });
+  };
+  rec();
+  document.addEventListener('change', rec);
+  for (const s of document.querySelectorAll('span.skin')) s.addEventListener('click', () => {
+    const b = document.getElementById(s.dataset.for);
+    b.checked = b.type === 'radio' ? true : !b.checked;
+    b.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  for (const a of document.querySelectorAll('a.skin')) a.addEventListener('click', e => {
+    e.preventDefault();
+    document.body.dataset.opened = String(+document.body.dataset.opened + 1); rec();
+  });
+</script>

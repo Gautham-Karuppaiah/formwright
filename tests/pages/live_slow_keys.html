@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A long form in a frame on a page whose main thread is nearly always busy</title>
+<!--
+Traits:
+  - the form is in a same-origin frame (refs carry the frame's prefix)
+  - the page keeps its main thread busy nearly all the time (a script working in 60 ms bursts), so every
+    call into the page waits for the burst in progress: each read or key costs tens of milliseconds more than on a
+    quiet page
+  - the boxes already hold text read from an uploaded file, different from the answers: each must be emptied first
+  - answers of 60-70 characters (an address, a school's full name) next to short ones
+  - the school box is marked role=combobox and shows suggestions as the text changes; none is the answer exactly and
+    the typed text is kept as the answer
+  - a short question after the long ones, in the same call: a call that runs out of time on the long ones leaves it
+    untouched
+Graded on what the form would send (HARD.sent inside the frame, mirrored on the frame's <html data-hard>).
+-->
+<style>
+  body { font: 15px sans-serif; margin: 20px; }
+  iframe { width: 900px; height: 820px; border: 1px solid #999; }
+</style>
+<h1>Apply</h1>
+<iframe id="app" src="live_slow_keys_form.html" title="Application form"></iframe>
+<script>
+  // long bursts of work back to back (60 ms each, a message between them so other work can run in the gaps; timers
+  // would be slowed down on a page that is not in view)
+  const ch = new MessageChannel();
+  ch.port1.onmessage = () => { const t = performance.now() + 60; while (performance.now() < t) { } ch.port2.postMessage(0); };
+  ch.port2.postMessage(0);
+</script>

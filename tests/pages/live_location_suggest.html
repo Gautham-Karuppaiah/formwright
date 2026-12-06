@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A location box whose suggestions have no roles and which empties itself when left unpicked</title>
+<!--
+Traits:
+  - a plain text box with a <label>, no combobox role and no aria attributes; a box under it holds the suggestions
+  - half a second after the last key the page asks the "server" for places matching the whole text; the answer
+    comes 300-800 ms later and is drawn as plain divs with no roles; "Searching..." shows while it is out
+  - the server answers with its own spelling of a place ("Chennai, Tamil Nadu, IND"), never the typed text itself
+  - leaving the box while the suggestion box is shown empties the box and the stored place: typed text alone is
+    never an answer; a mouse press on a suggestion, or ArrowDown then Enter, takes it
+  - questions before and after it are plain text boxes, filled in the same call
+What each would send is in HARD.sent; the location sends the place it stored, nothing for typed text.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .row { display: flex; margin: 0 0 22px; width: 760px; }
+  .row label { width: 220px; }
+  .row .box { position: relative; width: 490px; }
+  .row input { width: 470px; font: inherit; padding: 8px; }
+  .dropdown-container { display: none; flex-direction: column; position: absolute; z-index: 5; background: #fff;
+    border: 1px solid #888; width: 488px; }
+  .dropdown-location { padding: 6px 10px; cursor: pointer; }
+  .dropdown-location-active { background: #dde; }
+</style>
+<form id="form" onsubmit="return false">
+  <div class="row"><label for="name">Full name</label><div class="box"><input id="name" name="name"></div></div>
+  <div class="row"><label for="location-input">Current location</label>
+    <div class="box">
+      <input id="location-input" class="location-input" name="location" autocomplete="off">
+      <input type="hidden" id="selected-location" name="selectedLocation">
+      <div class="dropdown-container">
+        <div class="dropdown-loading-results" style="display:none">Searching...</div>
+        <div class="dropdown-no-results" style="display:none">No location found. Try entering a different location</div>
+        <div class="dropdown-results"></div>
+      </div>
+    </div>
+  </div>
+  <div class="row"><label for="org">Current company</label><div class="box"><input id="org" name="org"></div></div>
+</form>
+<script src="hard_common.js"></script>
+<script>
+  const PLACES = ['Chennai, Tamil Nadu, IND', 'Chennai, Tamil Nādu, IND', 'Chennai, Cheyyur, Chengalpattu, Tamil Nadu, IND',
+    'Coimbatore, Tamil Nadu, IND', 'Bengaluru, Karnataka, IND', 'Mumbai, Maharashtra, IND'];
+  HARD.sent = { 'Full name': '', 'Current location': '', 'Current company': '' };
+  HARD.mirror();
+  for (const [id, key] of [['name', 'Full name'], ['org', 'Current company']]) {
+    const i = document.getElementById(id);
+    i.addEventListener('input', () => HARD.send(key, i.value));
+  }
+  const inp = document.getElementById('location-input'), hidden = document.getElementById('selected-location');
+  const cont = document.querySelector('.dropdown-container'), results = document.querySelector('.dropdown-results');
+  const loading = document.querySelector('.dropdown-loading-results'), none = document.querySelector('.dropdown-no-results');
+  const show = (el, on) => { el.style.display = on ? 'flex' : 'none'; };
+  let found = null, timer = null, ticket = 0;
+  const store = p => { hidden.value = p ? JSON.stringify({ name: p }) : ''; HARD.send('Current location', p || ''); };
+  const empty = () => { results.innerHTML = ''; show(none, false); show(loading, false); found = null; };
+  const words = t => t.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  function search() {
+    empty();
+    const v = inp.value;
+    if (!v) return;
+    show(loading, true);
+    const t = ++ticket;
+    setTimeout(() => {
+      if (t !== ticket) return;
+      show(loading, false);
+      // the server matches on the first word typed, then ranks by the words in common
+      const w = words(v);
+      found = PLACES.filter(p => words(p)[0].startsWith(w[0]));
+      found.forEach((p, i) => results.insertAdjacentHTML('beforeend', `<div class="dropdown-location" id="location-${i}">${p}</div>`));
+      if (!found.length) show(none, true);
+    }, HARD.between(300, 800));
+  }
+  inp.addEventListener('input', () => { show(cont, true); store(''); });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') return;
+    const opts = [...document.querySelectorAll('.dropdown-location')];
+    const at = opts.findIndex(o => o.classList.contains('dropdown-location-active'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!opts.length) return;
+      if (at >= 0) opts[at].classList.remove('dropdown-location-active');
+      const next = e.key === 'ArrowDown' ? (at + 1) % opts.length : (at <= 0 ? opts.length - 1 : at - 1);
+      opts[next].classList.add('dropdown-location-active');
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      show(cont, false);
+      if (at >= 0 && found) { inp.value = opts[at].textContent; store(found[at]); }
+      empty();
+    } else { clearTimeout(timer); timer = setTimeout(search, 500); }
+  });
+  inp.addEventListener('blur', () => {
+    if (cont.style.display !== 'none') { show(cont, false); empty(); inp.value = ''; store(''); }
+  });
+  document.addEventListener('mousedown', e => {
+    const o = e.target.closest('.dropdown-location');
+    if (!o) return;
+    show(cont, false);
+    inp.value = o.textContent;
+    store(found[+o.id.split('-')[1]]);
+    empty();
+  });
+</script>

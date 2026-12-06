@@ -1,0 +1,115 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lists whose items open more lists</title>
+<!--
+Each question records what it would send in data-sent. Only a pick of an item that opens nothing more sends.
+  Source A / Source B / Source C: a search box (placeholder "Search") with one list of categories. A click on a
+    category does not choose it: the same list then holds that category's own items, under a heading row with a
+    back arrow. "Job Boards" holds 104 boards; the list draws only the rows in view (about 6) and draws others as it
+    is scrolled. Typing filters only the level shown. "Website" opens nothing: a click on it is a pick. A pick
+    shows as a chip in the question and empties the box. The box keeps what was typed.
+  Location: the same kind of list three levels deep (region, country, city).
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 26px; width: 420px; position: relative; }
+  input { width: 340px; font: inherit; padding: 4px; }
+  [role=listbox] { border: 1px solid #555; height: 180px; overflow-y: auto; position: relative; }
+  [role=option] { padding: 0 8px; height: 30px; line-height: 30px; cursor: pointer; box-sizing: border-box; }
+  .head { height: 30px; line-height: 30px; padding: 0 8px; font-weight: bold; cursor: pointer; }
+  [data-more]::after { content: ' ›'; }
+  .chip { display: inline-block; border: 1px solid #246; padding: 2px 6px; margin: 4px 0; }
+</style>
+<div id="form"></div>
+<script>
+  const form = document.getElementById('form');
+  const q = label => {
+    const d = document.createElement('div');
+    d.className = 'q'; d.dataset.sent = '';
+    const id = 'l' + form.children.length;
+    d.innerHTML = `<div id="${id}">${label}</div><span class="chips"></span><input placeholder="Search" aria-labelledby="${id}">`;
+    form.append(d);
+    return d;
+  };
+  const BOARDS = [];
+  for (let i = 0; i < 103; i++) BOARDS.push(`Board ${String(i + 1).padStart(3, '0')} Job Board`);
+  BOARDS.splice(50, 0, 'Indeed Job Board');
+  const SOURCE = {
+    'Advertising': { 'Billboard': null, 'Newspaper': null, 'Radio': null },
+    'Agency': { 'Agency Referral': null, 'Staffing Firm': null },
+    'Job Boards': Object.fromEntries(BOARDS.map(b => [b, null])),
+    'Other': { 'Friend': null, 'Former Employee': null, 'Event': null },
+    'Social Media': { 'LinkedIn': null, 'Facebook': null, 'X': null },
+    'Website': null,
+  };
+  const PLACES = {
+    'Asia': { 'India': { 'Chennai': null, 'Mumbai': null }, 'Japan': { 'Tokyo': null } },
+    'Europe': { 'France': { 'Paris': null }, 'Germany': { 'Berlin': null } },
+  };
+  const ROW = 30;
+
+  // one question: a tree of items (null = a leaf), a search box, one list that shows one level at a time
+  const widget = (label, tree) => {
+    const d = q(label);
+    const box = d.querySelector('input');
+    let path = [], list = null;
+    const level = () => path.reduce((t, k) => t[k], tree);
+    const close = () => { list?.remove(); list = null; path = []; box.setAttribute('aria-expanded', 'false'); };
+    const pick = t => {
+      d.dataset.sent = t;
+      d.querySelector('.chips').innerHTML = `<span class="chip">${t}</span>`;
+      box.value = '';
+      close();
+    };
+    const draw = () => {
+      if (!list) {
+        list = document.createElement('div');
+        list.setAttribute('role', 'listbox'); list.id = 'lb' + label.replace(/\W/g, '');
+        d.append(list);
+        box.setAttribute('aria-expanded', 'true'); box.setAttribute('aria-controls', list.id);
+        list.addEventListener('scroll', rows);
+      }
+      list.scrollTop = 0;
+      rows();
+    };
+    // only the rows in view (and one more each side) are in the page; the rest is empty space of the same height
+    const rows = () => {
+      const lvl = level();
+      const f = box.value.trim().toLowerCase();
+      const names = Object.keys(lvl).filter(k => !f || path.length || k.toLowerCase().includes(f));
+      const keep = list.scrollTop;
+      list.innerHTML = '';
+      const top = path.length ? ROW : 0;
+      if (path.length) {
+        const h = document.createElement('div');
+        h.className = 'head'; h.setAttribute('aria-hidden', 'true'); h.textContent = '← ' + path[path.length - 1];
+        h.addEventListener('mousedown', e => e.preventDefault());
+        h.addEventListener('click', () => { path.pop(); draw(); });
+        list.append(h);
+      }
+      const space = document.createElement('div');
+      space.style.height = (names.length * ROW) + 'px'; space.style.position = 'relative';
+      list.append(space);
+      const first = Math.max(0, Math.floor((keep - top) / ROW) - 1), last = Math.min(names.length, first + 8);
+      for (let i = first; i < last; i++) {
+        const t = names[i];
+        const o = document.createElement('div');
+        o.setAttribute('role', 'option'); o.setAttribute('aria-selected', 'false');
+        o.textContent = t; if (lvl[t]) o.dataset.more = '1';
+        o.style.position = 'absolute'; o.style.top = (i * ROW) + 'px'; o.style.left = 0; o.style.right = 0;
+        o.addEventListener('mousedown', e => e.preventDefault());
+        o.addEventListener('click', () => { if (lvl[t]) { path.push(t); draw(); } else pick(t); });
+        space.append(o);
+      }
+      list.scrollTop = keep;
+    };
+    box.addEventListener('input', () => { path = []; draw(); });
+    box.addEventListener('click', () => { if (!list) draw(); });
+    box.addEventListener('keydown', e => { if (e.key === 'ArrowDown' && !list) draw(); if (e.key === 'Escape') close(); });
+    box.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== box) close(); }, 150));
+  };
+  widget('Source A', SOURCE);
+  widget('Source B', SOURCE);
+  widget('Source C', SOURCE);
+  widget('Location', PLACES);
+</script>

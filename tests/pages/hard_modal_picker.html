@@ -1,0 +1,130 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pickers that open a dialog and keep nothing until Done</title>
+<!--
+Traits:
+  - the field is a button ("Add…" / "Select…"); a click opens a modal dialog and moves the focus to the dialog
+    itself (not to its search box)
+  - inside: a search box whose results come from a "server" 300-800 ms later, and a list of ticks (native
+    checkboxes in labels) or one-of-many radios
+  - nothing is kept until the dialog's own Done / Apply button is pressed; Cancel, Escape or a press on the backdrop
+    throw the picks away
+  - a list taking several picks starts with one already picked that the answer does not name (the whole set is the
+    answer, so it must come off)
+  - a tree of categories (role=tree, items open with aria-expanded) where only leaves can be picked
+  - chosen picks show on the page as chips next to the button
+What each question would send is in HARD.sent (several picks joined by "|", sorted; a tree pick as its path).
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 22px; width: 520px; }
+  .label { margin-bottom: 4px; }
+  .chip { display: inline-block; border: 1px solid #246; border-radius: 10px; padding: 1px 8px; margin: 2px; }
+  .backdrop { position: fixed; inset: 0; background: #0005; z-index: 20; }
+  [role=dialog] { position: fixed; left: 50%; top: 60px; transform: translateX(-50%); width: 380px; background: #fff; padding: 14px; z-index: 21; border-radius: 6px; }
+  [role=dialog] input[type=search] { width: 340px; font: inherit; margin-bottom: 8px; }
+  .items { height: 240px; overflow-y: auto; border: 1px solid #ccc; }
+  .items label { display: block; padding: 4px 8px; }
+  .acts { margin-top: 10px; text-align: right; }
+  [role=treeitem] { padding: 3px 8px; cursor: pointer; list-style: none; }
+  [role=group] { padding-left: 18px; margin: 0; }
+  [role=treeitem][aria-expanded]::before { content: '▸ '; }
+  [role=treeitem][aria-expanded=true]::before { content: '▾ '; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const LANGS = ['Bengali', 'English', 'French', 'German', 'Gujarati', 'Hindi', 'Japanese', 'Kannada', 'Malayalam', 'Marathi', 'Punjabi', 'Spanish', 'Tamil', 'Telugu', 'Urdu'];
+  const CITIES = ['Ahmedabad', 'Bengaluru', 'Chennai', 'Delhi', 'Hyderabad', 'Kochi', 'Kolkata', 'Mumbai', 'Noida', 'Pune'];
+  const DEPTS = ['Data Engineering', 'Data Science', 'Design', 'Finance', 'Human Resources', 'Marketing', 'Operations', 'Sales'];
+  const SKILLS = { 'Engineering': { 'Hardware': ['PCB Design', 'Verilog'], 'Software': ['Java', 'Python', 'Rust'] },
+    'Data': { 'Analytics': ['Excel', 'Power BI', 'Python'], 'Machine Learning': ['PyTorch', 'TensorFlow'] }, 'Design': ['Figma', 'Illustrator'] };
+  let uid = 0;
+
+  function dialogPicker(label, o) {
+    const { body, labelId } = HARD.q(form, label);
+    let kept = [...(o.start || [])];
+    const chips = document.createElement('span');
+    const btn = document.createElement('button'); btn.type = 'button'; btn.id = 'pb' + (++uid);
+    btn.textContent = o.multi ? 'Add…' : 'Select…';
+    btn.setAttribute('aria-haspopup', 'dialog'); btn.setAttribute('aria-labelledby', `${labelId} ${btn.id}`);
+    body.append(chips, btn);
+    const sendNow = () => {
+      HARD.send(label, o.multi ? [...kept].sort().join('|') : (kept[0] || ''));
+      chips.innerHTML = kept.map(k => `<span class="chip">${k}</span>`).join('');
+    };
+    sendNow();
+    btn.addEventListener('click', () => {
+      let draft = [...kept], ticket = 0;
+      const bd = document.createElement('div'); bd.className = 'backdrop';
+      const dlg = document.createElement('div'); dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true');
+      dlg.setAttribute('aria-label', label); dlg.tabIndex = -1;
+      dlg.innerHTML = `<h3>${label}</h3>` + (o.tree ? '' : '<input type="search" placeholder="Search" aria-label="Search">') +
+        `<div class="items"></div><div class="acts"><button type="button" class="cancel">Cancel</button> <button type="button" class="done">${o.multi ? 'Done' : 'Apply'}</button></div>`;
+      document.body.append(bd, dlg);
+      const items = dlg.querySelector('.items');
+      const end = keep => { if (keep) { kept = draft; sendNow(); } bd.remove(); dlg.remove(); btn.focus(); };
+      bd.addEventListener('click', () => end(false));
+      dlg.querySelector('.cancel').addEventListener('click', () => end(false));
+      dlg.querySelector('.done').addEventListener('click', () => end(true));
+      dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); end(false); } });
+      const drawFlat = names => {
+        items.innerHTML = '';
+        for (const n of names) {
+          const l = document.createElement('label');
+          l.innerHTML = `<input type="${o.multi ? 'checkbox' : 'radio'}" name="d${uid}"> ${n}`;
+          const i = l.querySelector('input'); i.checked = draft.includes(n);
+          i.addEventListener('change', () => { draft = o.multi ? (i.checked ? [...draft, n] : draft.filter(x => x !== n)) : [n]; });
+          items.append(l);
+        }
+        if (!names.length) items.textContent = 'No results';
+      };
+      const drawTree = () => {
+        const ul = document.createElement('ul'); ul.setAttribute('role', 'tree'); ul.setAttribute('aria-label', label); ul.style.padding = 0;
+        const add = (parent, node, path) => {
+          for (const [k, v] of Array.isArray(node) ? node.map(x => [x, null]) : Object.entries(node)) {
+            const li = document.createElement('li'); li.setAttribute('role', 'treeitem'); li.tabIndex = -1;
+            const text = document.createElement('span'); text.textContent = k; li.append(text);
+            if (v) {
+              li.setAttribute('aria-expanded', 'false');
+              const g = document.createElement('ul'); g.setAttribute('role', 'group'); g.hidden = true; li.append(g);
+              let filled = false;
+              text.addEventListener('click', () => {
+                const open = li.getAttribute('aria-expanded') !== 'true';
+                li.setAttribute('aria-expanded', String(open)); g.hidden = !open;
+                if (open && !filled) { filled = true; g.innerHTML = '<li>Loading…</li>'; setTimeout(() => { g.innerHTML = ''; add(g, v, [...path, k]); }, HARD.between(300, 800)); }
+              });
+            } else {
+              li.setAttribute('aria-selected', String(draft[0] === [...path, k].join(' › ')));
+              text.addEventListener('click', () => {
+                draft = [[...path, k].join(' › ')];
+                ul.querySelectorAll('[aria-selected]').forEach(x => x.setAttribute('aria-selected', 'false'));
+                li.setAttribute('aria-selected', 'true');
+              });
+            }
+            parent.append(li);
+          }
+        };
+        add(ul, o.tree, []);
+        items.append(ul);
+      };
+      if (o.tree) drawTree();
+      else {
+        drawFlat(o.items);
+        const s = dlg.querySelector('input[type=search]');
+        s.addEventListener('input', () => {
+          const t = ++ticket;
+          items.innerHTML = 'Searching…';
+          setTimeout(() => { if (t === ticket) drawFlat(o.items.filter(n => n.toLowerCase().includes(s.value.trim().toLowerCase()))); }, HARD.between(300, 800));
+        });
+      }
+      dlg.focus();
+    });
+  }
+
+  dialogPicker('Languages you speak', { items: LANGS, multi: true });
+  dialogPicker('Preferred locations', { items: CITIES, multi: true, start: ['Pune'] });
+  dialogPicker('Department', { items: DEPTS });
+  dialogPicker('Primary skill', { tree: SKILLS });
+</script>

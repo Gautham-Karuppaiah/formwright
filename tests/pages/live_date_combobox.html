@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A date box marked as a combobox in a table row, then two plain questions</title>
+<!--
+Traits:
+  - a work-history table: one row of Company, Role/Position, Date From, Date to; the date boxes have no label of
+    their own, only the column header above them
+  - each date box is marked role=combobox (aria-expanded false, no listbox anywhere) with a "select" button beside it
+    that opens a month calendar drawn at the end of the page; typing never opens any list
+  - typed text is kept as typed when the box is left; it counts as a date only when it reads dd/mm/yyyy; the form
+    sends that date as typed
+  - after the table, a radio group and a native select, filled in the same call: a call that stops on the date box
+    leaves them untouched
+All questions are filled in one call with refs from one snapshot. What each would send is in HARD.sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  table.hist { border-collapse: collapse; margin-bottom: 26px; }
+  table.hist th, table.hist td { border: 1px solid #aaa; padding: 6px; text-align: left; }
+  table.hist input { font: inherit; padding: 4px; }
+  .dp { display: inline-flex; }
+  .dp input { width: 120px; }
+  .cal { position: absolute; background: #fff; border: 1px solid #666; padding: 6px; z-index: 10; }
+  .cal button { width: 30px; }
+  .q { margin: 0 0 22px; width: 520px; }
+  .label { margin-bottom: 4px; }
+</style>
+<form id="form" onsubmit="return false">
+  <table class="hist">
+    <thead><tr><th id="h-company">Company</th><th id="h-role">Role/Position</th><th id="h-from">Date From</th><th id="h-to">Date to</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div id="more"></div>
+</form>
+<script src="hard_common.js"></script>
+<script>
+  const rows = document.getElementById('rows'), more = document.getElementById('more');
+  const DMY = /^(\d{2})\/(\d{2})\/(\d{4})$/;
+  const valid = t => { const m = DMY.exec(t); if (!m) return false; const d = new Date(+m[3], +m[2] - 1, +m[1]); return d.getDate() === +m[1] && d.getMonth() === +m[2] - 1; };
+  // the row's cells record under the column header's text
+  const record = (key, v) => { HARD.sent[key] = v; HARD.log.push([key, v]); HARD.mirror(); };
+
+  function textCell(tr, key, value) {
+    const td = tr.insertCell();
+    const inp = document.createElement('input'); inp.value = value;
+    record(key, value);
+    inp.addEventListener('input', () => record(key, inp.value));
+    td.append(inp);
+  }
+
+  function dateCell(tr, key, value) {
+    const td = tr.insertCell();
+    const wrap = document.createElement('span'); wrap.className = 'dp';
+    const inp = document.createElement('input');
+    inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-expanded', 'false'); inp.autocomplete = 'off';
+    inp.value = value;
+    record(key, valid(value) ? value : '');
+    const btn = document.createElement('button'); btn.type = 'button'; btn.setAttribute('aria-label', 'select'); btn.textContent = '▦';
+    let cal = null;
+    const close = () => { cal?.remove(); cal = null; inp.setAttribute('aria-expanded', 'false'); };
+    btn.addEventListener('click', () => {
+      if (cal) return close();
+      cal = document.createElement('div'); cal.className = 'cal';
+      const r = btn.getBoundingClientRect();
+      cal.style.left = (r.left + scrollX - 180) + 'px'; cal.style.top = (r.bottom + scrollY + 2) + 'px';
+      const now = valid(inp.value) ? inp.value.split('/').map(Number) : [1, 11, 2026];
+      const [, mm, yy] = now, days = new Date(yy, mm, 0).getDate();
+      cal.innerHTML = `<div>${String(mm).padStart(2, '0')}/${yy}</div>`;
+      for (let d = 1; d <= days; d++) {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = String(d);
+        b.addEventListener('click', () => { inp.value = `${String(d).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yy}`; record(key, inp.value); close(); });
+        cal.append(b);
+      }
+      document.body.append(cal);
+      inp.setAttribute('aria-expanded', 'true');
+    });
+    inp.addEventListener('input', () => record(key, valid(inp.value) ? inp.value : ''));
+    inp.addEventListener('blur', () => record(key, valid(inp.value) ? inp.value : ''));
+    wrap.append(inp, btn);
+    td.append(wrap);
+  }
+
+  const tr = rows.insertRow();
+  textCell(tr, 'Company', 'Northwind Labs');
+  textCell(tr, 'Role/Position', 'Software Developer Intern');
+  dateCell(tr, 'Date From', '01/01/2026');
+  dateCell(tr, 'Date to', '');
+
+  {
+    const label = 'Please confirm your right to work in this country';
+    const { body, labelId } = HARD.q(more, label);
+    const g = document.createElement('div'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-labelledby', labelId);
+    for (const [i, t] of ['Citizen', 'Permanent resident', 'Visa holder', 'I do not have the right to work here'].entries()) {
+      const l = document.createElement('label'); l.style.display = 'block';
+      l.innerHTML = `<input type="radio" name="rtw" value="${i}"> ${t}`;
+      l.querySelector('input').addEventListener('change', () => HARD.send(label, t));
+      g.append(l);
+    }
+    body.append(g);
+  }
+  {
+    const label = 'Do you agree to the above declaration?';
+    const { body, labelId } = HARD.q(more, label);
+    const s = document.createElement('select'); s.setAttribute('aria-labelledby', labelId);
+    s.innerHTML = '<option value="">Please select one...</option><option>Yes, I agree</option><option>No</option>';
+    s.addEventListener('change', () => HARD.send(label, s.value));
+    body.append(s);
+  }
+</script>

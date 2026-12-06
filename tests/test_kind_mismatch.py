@@ -51,7 +51,8 @@ class KindMismatch(unittest.TestCase):
     def test_a_dropdown_that_never_draws_a_list_takes_the_answer_as_text(self):
         for q, a in [("Current employer", "Acme Robotics"), ("City", "Pune")]:
             self.assertEqual(self.page["sent"][q], a, self.reply(q))
-            self.assertEqual(self.word(q), "ok", self.reply(q))
+            self.assertEqual(self.word(q), "UNSURE", self.reply(q))
+            self.assertIn("typed search text alone", self.reply(q))
 
     def test_typing_as_text_never_sends_the_form(self):
         self.assertEqual(self.page["submitted"], "", self.reply("City"))

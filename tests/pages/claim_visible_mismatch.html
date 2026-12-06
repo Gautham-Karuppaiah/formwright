@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Questions whose box visibly does not show the answer after the tool leaves</title>
+<!--
+Home city: a combobox that draws one suggestion for the typed text; clicking it does nothing, so the box keeps the
+  typed prefix and the list stays open. The box never marks itself expanded. The form sends only a picked result
+  (hidden input).
+Birth city: a plain text box whose blur handler rewrites the value to "<value> wrong"; the form sends the box.
+Work city (control): a combobox with one suggestion that works: a click writes it into the box and the hidden input
+  and closes the list.
+Office city (control): a plain text box that keeps what was typed.
+<html data-claims> holds what each question sends.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { width: 420px; position: relative; margin-bottom: 70px; }
+  input { font: inherit; width: 100%; }
+  [role=listbox] { position: absolute; left: 0; right: 0; border: 1px solid #888; background: #fff; }
+  [role=option] { padding: 4px 8px; cursor: pointer; }
+</style>
+<body>
+<form onsubmit="return false">
+  <div class="q"><label for="home">Home city</label>
+    <input id="home" role="combobox" aria-autocomplete="list" autocomplete="off">
+    <input type="hidden" id="home_id"></div>
+  <div class="q"><label for="birth">Birth city</label><input id="birth" autocomplete="off"></div>
+  <div class="q"><label for="work">Work city</label>
+    <input id="work" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off">
+    <input type="hidden" id="work_id"></div>
+  <div class="q"><label for="office">Office city</label><input id="office" autocomplete="off"></div>
+</form>
+<script>
+  const $ = id => document.getElementById(id);
+  const STATE = { sent: { 'Home city': '', 'Birth city': '', 'Work city': '', 'Office city': '' } };
+  const mirror = () => {
+    STATE.sent['Home city'] = $('home_id').value;
+    STATE.sent['Birth city'] = $('birth').value;
+    STATE.sent['Work city'] = $('work_id').value;
+    STATE.sent['Office city'] = $('office').value;
+    document.documentElement.dataset.claims = JSON.stringify(STATE);
+  };
+  function suggest(input, hidden, works, marks) {
+    let list = null;
+    const close = () => { list?.remove(); list = null; if (marks) input.setAttribute('aria-expanded', 'false'); };
+    input.addEventListener('input', () => {
+      hidden.value = ''; mirror(); close();
+      if (input.value.trim().length < 2) return;
+      list = document.createElement('div'); list.setAttribute('role', 'listbox');
+      const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = 'Bangalore';
+      o.addEventListener('mousedown', e => {
+        e.preventDefault();
+        if (works) { input.value = 'Bangalore'; hidden.value = 'Bangalore'; mirror(); close(); }
+      });
+      list.append(o); input.parentElement.append(list); if (marks) input.setAttribute('aria-expanded', 'true');
+    });
+  }
+  suggest($('home'), $('home_id'), false, false);
+  suggest($('work'), $('work_id'), true, true);
+  $('birth').addEventListener('blur', () => { if ($('birth').value) $('birth').value += ' wrong'; mirror(); });
+  for (const id of ['birth', 'office']) $(id).addEventListener('input', mirror);
+  mirror();
+</script>

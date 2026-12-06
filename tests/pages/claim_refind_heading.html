@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A City box replaced under another address heading after leaving</title>
+<style>body { font: 15px sans-serif; margin: 30px; } input { display: block; }</style>
+<form onsubmit="return false">
+  <section><h2>Current address</h2><label for="city">City</label><input id="city" name="city"></section>
+</form>
+<script>
+  // Leaving redraws the same labelled box with its value, but under another question's heading.
+  const box = document.getElementById('city');
+  const mirror = (value, redrawn) => {
+    document.documentElement.dataset.claims = JSON.stringify({ sent: { City: value }, redrawn });
+  };
+  mirror('', false);
+  box.addEventListener('input', () => mirror(box.value, false));
+  box.addEventListener('blur', () => {
+    const replacement = box.cloneNode();
+    replacement.value = box.value;
+    document.querySelector('h2').textContent = 'Permanent address';
+    box.replaceWith(replacement);
+    mirror(replacement.value, true);
+  }, { once: true });
+</script>

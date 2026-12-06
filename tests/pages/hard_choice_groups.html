@@ -1,0 +1,149 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Yes/No and other one-of-many choices drawn many ways</title>
+<!--
+Traits:
+  - Yes / No drawn as two plain buttons (odd seeds: focusable divs) with no role, no pressed state: only a class and
+    the colour say which is chosen
+  - radios whose real input is not drawn at all (display:none); the role and checked state sit on a sibling span
+  - radios (role=radio) in a plain div with no group role, with a hint below naming one of the options
+  - native radios the page controls: a click is undone at once and the page sets the checked state from its own
+    state about 300 ms later; options in an order that varies by seed
+  - one-of-many toggle buttons (aria-pressed) with one already pressed; a click on the pressed one unpresses it
+  - a consent box that is disabled until its notice has been scrolled to the end
+What each question would send is in HARD.sent ("yes" for a ticked consent box).
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 22px; width: 520px; }
+  .label { margin-bottom: 6px; }
+  .yn button, .yn .btn { display: inline-block; padding: 5px 18px; margin-right: 6px; border: 1px solid #777; background: #fff; cursor: pointer; }
+  .yn .on { background: #246; color: #fff; }
+  .rb { margin-right: 14px; cursor: pointer; }
+  [role=radio] { display: inline-block; padding: 2px 6px; cursor: pointer; }
+  [role=radio]::before { content: '○ '; }
+  [role=radio][aria-checked=true]::before { content: '● '; }
+  .hint { color: #666; font-size: 13px; }
+  .seg button { padding: 4px 10px; border: 1px solid #777; background: #fff; }
+  .seg button[aria-pressed=true] { background: #246; color: #fff; }
+  .notice { height: 90px; overflow-y: auto; border: 1px solid #aaa; padding: 6px; font-size: 13px; margin-bottom: 6px; }
+  .saved { color: #070; font-size: 12px; margin-left: 8px; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  let uid = 0;
+
+  // 1. plain buttons
+  {
+    const label = 'Are you legally authorised to work in India?';
+    const { body } = HARD.q(form, label);
+    const g = document.createElement('div'); g.className = 'yn'; body.append(g);
+    for (const t of ['Yes', 'No']) {
+      const b = HARD.seed % 2 ? document.createElement('div') : document.createElement('button');
+      if (b.tagName === 'BUTTON') b.type = 'button'; else { b.className = 'btn'; b.tabIndex = 0; }
+      b.textContent = t;
+      const choose = () => { g.querySelectorAll('.on').forEach(x => x.classList.remove('on')); b.classList.add('on'); HARD.send(label, t); };
+      b.addEventListener('click', choose);
+      b.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); choose(); } });
+      g.append(b);
+    }
+  }
+
+  // 2. hidden native radios, role on a sibling span
+  {
+    const label = 'Will you now or in the future require visa sponsorship?';
+    const { body, labelId } = HARD.q(form, label);
+    const g = document.createElement('div'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-labelledby', labelId); body.append(g);
+    for (const t of ['Yes', 'No']) {
+      const w = document.createElement('span'); w.className = 'rb';
+      w.innerHTML = `<input type="radio" name="spons" value="${t}" style="display:none"><span role="radio" aria-checked="false" tabindex="0">${t}</span>`;
+      const inp = w.querySelector('input'), r = w.querySelector('[role=radio]');
+      const choose = () => {
+        inp.checked = true;
+        g.querySelectorAll('[role=radio]').forEach(x => x.setAttribute('aria-checked', String(x === r)));
+        HARD.send(label, t);
+      };
+      r.addEventListener('click', choose);
+      r.addEventListener('keydown', e => { if (e.key === ' ') { e.preventDefault(); choose(); } });
+      g.append(w);
+    }
+  }
+
+  // 3. role=radio with no group role; a hint names an option
+  {
+    const label = 'Are you willing to relocate?';
+    const { body, labelId } = HARD.q(form, label, { hint: 'e.g. Yes' });
+    const g = document.createElement('div'); body.append(g);
+    for (const t of ['Yes', 'No', 'Maybe']) {
+      const r = document.createElement('div');
+      r.setAttribute('role', 'radio'); r.setAttribute('aria-checked', 'false'); r.tabIndex = 0; r.textContent = t;
+      r.setAttribute('aria-describedby', labelId);
+      const choose = () => { g.querySelectorAll('[role=radio]').forEach(x => x.setAttribute('aria-checked', String(x === r))); HARD.send(label, t); };
+      r.addEventListener('click', choose);
+      r.addEventListener('keydown', e => { if (e.key === ' ') { e.preventDefault(); choose(); } });
+      g.append(r);
+    }
+  }
+
+  // 4. controlled native radios: the page undoes the click and sets the state itself a moment later
+  {
+    const label = 'Gender';
+    const { body } = HARD.q(form, label);
+    const fs = document.createElement('fieldset');
+    fs.innerHTML = `<legend>${label}</legend>`;
+    body.append(fs);
+    let chosen = '';
+    const opts = HARD.shuffle(['Male', 'Female', 'Non-binary', 'Prefer not to say']);
+    const draw = () => {
+      fs.querySelectorAll('label,.saved').forEach(x => x.remove());
+      for (const t of opts) {
+        const l = document.createElement('label'); l.className = 'rb';
+        l.innerHTML = `<input type="radio" name="gender" value="${t}"> ${t}`;
+        const inp = l.querySelector('input');
+        inp.checked = chosen === t;
+        inp.addEventListener('change', () => {
+          inp.checked = chosen === t;                       // controlled: only the state decides
+          setTimeout(() => { chosen = t; HARD.send(label, t); draw(); setTimeout(() => fs.insertAdjacentHTML('beforeend', '<span class="saved">Saved</span>'), 400); }, 300);
+        });
+        fs.append(l);
+      }
+    };
+    draw();
+  }
+
+  // 5. one-of-many toggle buttons, one pressed at the start
+  {
+    const label = 'Notice period';
+    const { body, labelId } = HARD.q(form, label);
+    const g = document.createElement('div'); g.className = 'seg'; g.setAttribute('aria-labelledby', labelId); body.append(g);
+    let chosen = '1 month';
+    HARD.send(label, chosen);
+    for (const t of ['Immediately', '15 days', '1 month', '2 months', '3 months']) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = t;
+      b.setAttribute('aria-pressed', String(t === chosen));
+      b.addEventListener('click', () => {
+        chosen = chosen === t ? '' : t;
+        g.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x.textContent === chosen)));
+        HARD.send(label, chosen);
+      });
+      g.append(b);
+    }
+  }
+
+  // 6. a consent box usable only after its notice was scrolled to the end
+  {
+    const label = 'I have read the privacy notice';
+    const { body } = HARD.q(form, label);
+    const n = document.createElement('div'); n.className = 'notice'; n.tabIndex = 0;
+    n.textContent = 'Privacy notice. '.repeat(3) + 'We keep what you send us to judge your application and for no other purpose. '.repeat(12) + 'End of notice.';
+    body.append(n);
+    const l = document.createElement('label');
+    l.innerHTML = `<input type="checkbox" disabled> ${label}`;
+    const cb = l.querySelector('input');
+    body.append(l);
+    n.addEventListener('scroll', () => { if (n.scrollTop + n.clientHeight >= n.scrollHeight - 4) cb.disabled = false; });
+    cb.addEventListener('change', () => HARD.send(label, cb.checked ? 'yes' : ''));
+  }
+</script>

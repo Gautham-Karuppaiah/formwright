@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>An email box that draws a confirm box and moves the focus there mid-typing</title>
+<!--
+Email: once the text holds "@", the page draws a "Confirm email" box below and puts the focus in it (a form that
+hurries the applicant on). Typing the rest of the address after that goes nowhere the tool wants, so the tool stops
+part way: the Email box holds only what was typed up to "@", and a new field is on the page.
+<html data-claims> holds what each box sends.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { width: 420px; margin: 0 0 14px; }
+  input { font: inherit; width: 100%; }
+</style>
+<body>
+<form onsubmit="return false">
+  <div class="q"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="off"></div>
+  <div id="more"></div>
+</form>
+<script>
+  const STATE = { sent: { Email: '', 'Confirm email': '' } };
+  const mirror = () => {
+    STATE.sent.Email = document.getElementById('email').value;
+    STATE.sent['Confirm email'] = document.getElementById('confirm')?.value || '';
+    document.documentElement.dataset.claims = JSON.stringify(STATE);
+  };
+  document.addEventListener('input', mirror);
+  document.getElementById('email').addEventListener('input', e => {
+    if (!e.target.value.includes('@') || document.getElementById('confirm')) return;
+    document.getElementById('more').innerHTML =
+      '<div class="q"><label for="confirm">Confirm email</label><input id="confirm" name="confirm" type="email" autocomplete="off"></div>';
+    document.getElementById('confirm').focus();
+  });
+  mirror();
+</script>

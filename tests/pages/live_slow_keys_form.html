@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Application form</title>
+<!-- The form inside live_slow_keys.html; its traits are listed there. -->
+<style>
+  body { font: 15px sans-serif; margin: 20px; }
+  .q { margin: 0 0 22px; width: 760px; position: relative; }
+  .label { margin-bottom: 4px; color: #444; }
+  .q input { width: 700px; font: inherit; padding: 10px; }
+  .list { position: absolute; z-index: 5; background: #fff; border: 1px solid #555; width: 712px; }
+  .list [role=option] { padding: 6px 10px; cursor: pointer; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const SCHOOLS = ['Institute of Technology and Science, Northfield', 'Institute of Technology and Science, Northfield - Hill Campus',
+    'Institute of Technology, Northfield', 'Northfield University', 'Science Institute of Northfield'];
+
+  function text(label, prefilled) {
+    const { body, labelId } = HARD.q(form, label);
+    const inp = document.createElement('input'); inp.setAttribute('aria-labelledby', labelId); inp.value = prefilled;
+    HARD.send(label, prefilled);
+    inp.addEventListener('input', () => HARD.send(label, inp.value));
+    body.append(inp);
+    return inp;
+  }
+
+  function school(label, prefilled) {
+    const { box, body, labelId } = HARD.q(form, label);
+    const inp = document.createElement('input'); inp.setAttribute('aria-labelledby', labelId); inp.value = prefilled;
+    inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-autocomplete', 'list'); inp.setAttribute('aria-expanded', 'false');
+    inp.setAttribute('aria-controls', 'school-list'); inp.autocomplete = 'off';
+    HARD.send(label, prefilled);
+    let list = null;
+    const close = () => { list?.remove(); list = null; inp.setAttribute('aria-expanded', 'false'); };
+    const draw = () => {
+      const f = inp.value.trim().toLowerCase();
+      const hits = f ? SCHOOLS.filter(s => s.toLowerCase().includes(f.slice(0, 12))) : [];
+      if (!hits.length) return close();
+      if (!list) { list = document.createElement('div'); list.className = 'list'; list.id = 'school-list'; list.setAttribute('role', 'listbox'); box.append(list); }
+      inp.setAttribute('aria-expanded', 'true');
+      list.innerHTML = '';
+      for (const h of hits) {
+        const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = h;
+        o.addEventListener('mousedown', e => e.preventDefault());
+        o.addEventListener('click', () => { inp.value = h; HARD.send(label, h); close(); });
+        list.append(o);
+      }
+    };
+    inp.addEventListener('input', () => { HARD.send(label, inp.value); draw(); });
+    inp.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    inp.addEventListener('blur', () => setTimeout(close, 100));
+    body.append(inp);
+  }
+
+  text('Address', 'A1 704, Lakeshore Residncy, Park School Rd Extn, Ambatur');
+  school('School name', 'Institute of Technology and Science, Northfield- Coastal');
+  text('Job title', 'Software Developer');
+  text('Major / area of study', '');
+  text('Website', '');
+</script>

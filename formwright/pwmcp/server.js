@@ -50,6 +50,9 @@ const formwrightTools = {
   }),
 };
 
+if ((process.env.FORMWRIGHT_MCP_TOOLS || '').split(',').some(name => name.startsWith('workday_')))
+  Object.assign(formwrightTools, require('./workday').workdayTools(z, tabTool));
+
 // Only what a person can do: look at the page and use the mouse and keys. Tools that run code in the page (whose
 // clicks and events no person can make, on elements no person can reach) are not offered.
 const PAGE_CODE = new Set(['browser_evaluate', 'browser_run_code_unsafe', 'browser_webmcp_call']);
@@ -60,6 +63,11 @@ for (const name of (process.env.FORMWRIGHT_MCP_TOOLS || '').split(',').filter(Bo
   if (!formwrightTools[name])
     throw new Error(`no formwright tool "${name}"; known: ${Object.keys(formwrightTools).join(', ')}`);
   tools.browserTools.push(formwrightTools[name]);
+}
+// A restricted session offers exactly the tools its controller has permitted.
+if (process.env.FORMWRIGHT_BROWSER_TOOL_ALLOWLIST) {
+  const allowed = new Set(process.env.FORMWRIGHT_BROWSER_TOOL_ALLOWLIST.split(','));
+  tools.browserTools.splice(0, Infinity, ...tools.browserTools.filter(t => allowed.has(t.schema.name)));
 }
 // A tool that throws (a timeout's call log prints the page's elements, typed values included) is answered from a
 // path that skips secret redaction: blank the secrets, as written and as HTML shows them, before it gets there.

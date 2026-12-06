@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Buttons with no type inside a form</title>
+<!--
+A form whose widgets are <button> elements with no type attribute, so each click on one is also a click on a submit
+button (the HTML default type is "submit"). The page's handlers do not cancel that. The form saves itself without
+leaving the page: each submit is counted and a "Your answers were saved" status line is shown.
+  Relocation: Yes / No toggle buttons (aria-pressed).
+  Notice period: a dropdown button (aria-haspopup=listbox) that opens a list of options (div role=option).
+<html data-claims> holds what each question sends and how many times the form was submitted.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { width: 420px; margin: 0 0 20px; position: relative; }
+  [aria-pressed=true] { background: #246; color: #fff; }
+  [role=listbox] { position: absolute; left: 0; right: 0; border: 1px solid #888; background: #fff; z-index: 2; }
+  [role=option] { padding: 4px 8px; cursor: pointer; }
+</style>
+<body>
+<form id="form">
+  <div class="q" role="group" aria-labelledby="rl">
+    <div id="rl">Are you willing to relocate?</div>
+    <button aria-pressed="false" data-v="Yes">Yes</button>
+    <button aria-pressed="false" data-v="No">No</button>
+  </div>
+  <div class="q">
+    <div id="nl">Notice period</div>
+    <button id="nb" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="nl nb">Select</button>
+  </div>
+  <div role="status" id="st"></div>
+</form>
+<script>
+  const STATE = { sent: { 'Are you willing to relocate?': '', 'Notice period': '' }, submitted: 0 };
+  const mirror = () => { document.documentElement.dataset.claims = JSON.stringify(STATE); };
+  const form = document.getElementById('form');
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    STATE.submitted++; mirror();
+    document.getElementById('st').textContent = 'Your answers were saved';
+  });
+  for (const b of document.querySelectorAll('[aria-pressed]')) b.addEventListener('click', () => {
+    for (const o of document.querySelectorAll('[aria-pressed]')) o.setAttribute('aria-pressed', String(o === b));
+    STATE.sent['Are you willing to relocate?'] = b.dataset.v; mirror();
+  });
+  const nb = document.getElementById('nb');
+  let list = null;
+  nb.addEventListener('click', () => {
+    if (list) { list.remove(); list = null; nb.setAttribute('aria-expanded', 'false'); return; }
+    list = document.createElement('div');
+    list.setAttribute('role', 'listbox');
+    for (const t of ['Immediate', '15 days', '30 days', '60 days']) {
+      const o = document.createElement('div');
+      o.setAttribute('role', 'option'); o.textContent = t;
+      o.addEventListener('click', () => {
+        nb.textContent = t; STATE.sent['Notice period'] = t; mirror();
+        list.remove(); list = null; nb.setAttribute('aria-expanded', 'false');
+      });
+      list.append(o);
+    }
+    nb.parentElement.append(list);
+    nb.setAttribute('aria-expanded', 'true');
+  });
+  mirror();
+</script>

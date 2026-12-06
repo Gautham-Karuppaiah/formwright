@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A search dropdown that keeps typed text but takes only a picked result</title>
+<!--
+Current location: a combobox input whose results come from a server search. The search finds nothing for the answer
+and the widget then draws no list at all (no "no results" line, no aria-busy). The box keeps whatever was typed, even
+after it is left, but the form sends only a picked result (a hidden input), so typed text alone sends nothing.
+A known city ("Pune") does find a result, so a person can see the widget work.
+<html data-claims> holds what the question sends.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { width: 420px; position: relative; }
+  input { font: inherit; width: 100%; }
+  [role=listbox] { position: absolute; left: 0; right: 0; border: 1px solid #888; background: #fff; }
+  [role=option] { padding: 4px 8px; cursor: pointer; }
+</style>
+<body>
+<form onsubmit="return false">
+  <div class="q">
+    <label for="loc">Current location</label>
+    <input id="loc" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="loclist" autocomplete="off">
+    <input type="hidden" name="location_id" id="locid">
+  </div>
+</form>
+<script>
+  const KNOWN = ['Pune', 'Pune Cantonment'];
+  const STATE = { sent: { 'Current location': '' } };
+  const mirror = () => { document.documentElement.dataset.claims = JSON.stringify(STATE); };
+  const input = document.getElementById('loc'), hidden = document.getElementById('locid'), q = input.parentElement;
+  let list = null, timer = null;
+  const close = () => { if (list) { list.remove(); list = null; } input.setAttribute('aria-expanded', 'false'); };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    hidden.value = ''; STATE.sent['Current location'] = ''; mirror();
+    const t = input.value.trim().toLowerCase();
+    timer = setTimeout(() => {           // the server's answer
+      close();
+      const fit = t.length >= 2 ? KNOWN.filter(k => k.toLowerCase().startsWith(t)) : [];
+      if (!fit.length) return;
+      list = document.createElement('div');
+      list.setAttribute('role', 'listbox'); list.id = 'loclist';
+      for (const k of fit) {
+        const o = document.createElement('div');
+        o.setAttribute('role', 'option'); o.textContent = k;
+        o.addEventListener('mousedown', e => {
+          e.preventDefault();
+          input.value = k; hidden.value = k; STATE.sent['Current location'] = k; mirror(); close();
+        });
+        list.append(o);
+      }
+      q.append(list);
+      input.setAttribute('aria-expanded', 'true');
+    }, 300);
+  });
+  input.addEventListener('blur', () => setTimeout(close, 100));
+  mirror();
+</script>

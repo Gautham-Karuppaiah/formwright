@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A form drawn again from its state after every change</title>
+<!--
+Every change draws the whole form again from what it holds, as a framework re-render does: each field is a new
+element that looks the same, except that it shows its new value; from the second drawing on, a line of text above
+the fields moves every field one place down.
+  Country: a dropdown button (aria-haspopup=listbox) named only by what it shows ("Select…", then the choice), under
+    its own heading.
+  Phone: a box named only by its title attribute.
+  City: a box named by its <label>.
+<html data-claims> holds what each question sends and how many times the form was drawn.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { width: 420px; margin: 0 0 20px; position: relative; }
+  input { display: block; }
+  [role=listbox] { position: absolute; left: 0; right: 0; border: 1px solid #888; background: #fff; z-index: 2; }
+  [role=option] { padding: 4px 8px; cursor: pointer; }
+</style>
+<body>
+<form id="form" onsubmit="return false"></form>
+<script>
+  const STATE = { sent: { Country: '', Phone: '', City: '' }, drawn: 0 };
+  const mirror = () => { document.documentElement.dataset.claims = JSON.stringify(STATE); };
+  const form = document.getElementById('form');
+  function render() {
+    STATE.drawn++;
+    form.innerHTML = `${STATE.drawn > 1 ? '<p>Your answers are kept as you go.</p>' : ''}
+      <h2>Country</h2>
+      <div class="q"><button type="button" id="cb" aria-haspopup="listbox" aria-expanded="false"></button></div>
+      <h2>Contact</h2>
+      <div class="q"><input id="ph" title="Phone number"></div>
+      <div class="q"><label for="city">City</label><input id="city"></div>`;
+    const cb = form.querySelector('#cb');
+    cb.textContent = STATE.sent.Country || 'Select…';
+    let list = null;
+    cb.addEventListener('click', () => {
+      if (list) { list.remove(); list = null; cb.setAttribute('aria-expanded', 'false'); return; }
+      list = document.createElement('div');
+      list.setAttribute('role', 'listbox');
+      for (const t of ['India', 'Indonesia', 'Ireland']) {
+        const o = document.createElement('div');
+        o.setAttribute('role', 'option'); o.textContent = t;
+        o.addEventListener('click', () => { STATE.sent.Country = t; render(); });
+        list.append(o);
+      }
+      cb.parentElement.append(list);
+      cb.setAttribute('aria-expanded', 'true');
+    });
+    for (const [id, key] of [['ph', 'Phone'], ['city', 'City']]) {
+      const box = form.querySelector('#' + id);
+      box.value = STATE.sent[key];
+      box.addEventListener('input', () => { STATE.sent[key] = box.value; mirror(); });
+      box.addEventListener('change', () => { STATE.sent[key] = box.value; render(); });
+    }
+    mirror();
+  }
+  render();
+</script>
+</body>

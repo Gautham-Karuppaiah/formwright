@@ -364,7 +364,7 @@ class Fill(unittest.TestCase):
             env={"FORMWRIGHT_FILL_FIELD_MS": "1500"},
             after=[("browser_click", lambda s: {"target": ref(s, "radio", "Afternoon"), "element": "Afternoon"}),
                    ("browser_wait_for", {"time": 3})])
-        self.assertIn("TIMEOUT", reply)
+        self.assertRegex(reply, r"TIMEOUT|time budget exhausted")
         self.assertEqual(f.get("tr_slot"), "Afternoon", reply)
 
     def test_T6_options_of_another_list_are_not_this_fields(self):

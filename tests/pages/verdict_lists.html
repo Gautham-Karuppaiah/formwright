@@ -1,0 +1,124 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lists whose read-back proves less than the move</title>
+<!--
+Dropdown buttons (aria-haspopup=listbox, list named by aria-controls, drawn at the end of the page) and other lists.
+  Office: a click on an option records it, closes the list, and the button keeps reading "Select…".
+  Colour: a click shows the option on the button. Shade, another question, always shows a list holding "Red" too.
+  City: a type-ahead (role=combobox) whose own list (a menu in the question) filters as it is typed. A click on an
+    item empties the box and records nothing; the list stays drawn with that one item.
+  Team: a click shows the option on the button.
+  Extras: ticking it draws a list of extras below it, which stays.
+  Size: already shows "Medium"; "Medium" is listed under two headings (Cotton, Wool).
+  Fit: shows "Slim"; "Regular" is listed under two headings (Cotton, Wool).
+  Department: "Engineering" opens a level (Backend, Frontend) in the same list; "Sales" is an answer.
+  Skill: a plain box; typing draws suggestions ("Java SE", "Java EE", "Python"), a click puts one in the box.
+Escape closes an open dropdown list.
+<html data-rec> holds what each question records.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { width: 420px; margin: 0 0 18px; }
+  .pop { position: absolute; border: 1px solid #888; background: #fff; z-index: 2; min-width: 200px; }
+  [role=option], [role=menuitem] { padding: 3px 8px; cursor: pointer; }
+  [role=group] > span { font-weight: bold; padding: 3px 8px; display: block; }
+  #shade, #extras-list { border: 1px solid #aaa; width: 200px; }
+</style>
+<body>
+<div class="q"><div id="office-l">Office</div>
+  <button type="button" id="office" aria-haspopup="listbox" aria-expanded="false" aria-controls="office-list" aria-labelledby="office-l office">Select…</button></div>
+<div class="q"><div id="colour-l">Colour</div>
+  <button type="button" id="colour" aria-haspopup="listbox" aria-expanded="false" aria-controls="colour-list" aria-labelledby="colour-l colour">Select…</button></div>
+<div class="q"><div id="shade-l">Shade</div>
+  <div role="listbox" id="shade" aria-labelledby="shade-l"><div role="option" aria-selected="false">Red</div><div role="option" aria-selected="false">Green</div></div></div>
+<div class="q"><label for="city">City</label>
+  <input id="city" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="city-list" autocomplete="off">
+  <ul role="menu" id="city-list" hidden></ul></div>
+<div class="q"><div id="team-l">Team</div>
+  <button type="button" id="team" aria-haspopup="listbox" aria-expanded="false" aria-controls="team-list" aria-labelledby="team-l team">Select…</button></div>
+<div class="q"><label><input type="checkbox" id="extras"> Extras</label></div>
+<div class="q" id="extras-q" hidden><div id="extras-ll">Extras list</div>
+  <div role="listbox" id="extras-list" aria-labelledby="extras-ll"><div role="option" aria-selected="false">Wax</div><div role="option" aria-selected="false">Polish</div></div></div>
+<div class="q"><div id="size-l">Size</div>
+  <button type="button" id="size" aria-haspopup="listbox" aria-expanded="false" aria-controls="size-list" aria-labelledby="size-l size">Medium</button></div>
+<div class="q"><div id="fit-l">Fit</div>
+  <button type="button" id="fit" aria-haspopup="listbox" aria-expanded="false" aria-controls="fit-list" aria-labelledby="fit-l fit">Slim</button></div>
+<div class="q"><div id="dept-l">Department</div>
+  <button type="button" id="dept" aria-haspopup="listbox" aria-expanded="false" aria-controls="dept-list" aria-labelledby="dept-l dept">Select…</button></div>
+<div class="q"><label for="skill">Skill</label> <input id="skill" autocomplete="off"></div>
+<script>
+  const REC = { office: '', colour: '', shade: '', city: '', team: '', size: 'Medium', fit: 'Slim', dept: '', skill: '' };
+  const mirror = () => { document.documentElement.dataset.rec = JSON.stringify(REC); };
+  mirror();
+  const el = (tag, attrs, text) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
+  // a dropdown button: rows are [text] or [heading, [texts]]; pick(text, list) decides what a click does
+  function dropdown(id, rows, pick) {
+    const b = document.getElementById(id);
+    const list = el('div', { role: 'listbox', id: id + '-list', class: 'pop' });
+    list.hidden = true;
+    document.body.append(list);
+    const close = () => { list.hidden = true; b.setAttribute('aria-expanded', 'false'); };
+    const fill = rs => {
+      list.replaceChildren();
+      for (const r of rs) {
+        if (Array.isArray(r)) {
+          const g = el('div', { role: 'group', 'aria-label': r[0] });
+          g.append(el('span', {}, r[0]));
+          for (const t of r[1]) g.append(option(t));
+          list.append(g);
+        } else list.append(option(r));
+      }
+    };
+    const option = t => { const o = el('div', { role: 'option', 'aria-selected': 'false' }, t); o.addEventListener('click', () => pick(t, { b, close, fill })); return o; };
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !list.hidden) close(); });
+    b.addEventListener('click', () => {
+      if (!list.hidden) return close();
+      fill(rows);
+      const r = b.getBoundingClientRect();
+      list.style.left = r.left + scrollX + 'px'; list.style.top = r.bottom + scrollY + 'px';
+      list.hidden = false; b.setAttribute('aria-expanded', 'true');
+    });
+  }
+  const shown = key => (t, { b, close }) => { b.textContent = t; REC[key] = t; mirror(); close(); };
+  dropdown('office', ['Chennai', 'Pune'], (t, { close }) => { REC.office = t; mirror(); close(); });
+  dropdown('colour', ['Red', 'Blue'], shown('colour'));
+  dropdown('team', ['Alpha', 'Beta'], shown('team'));
+  dropdown('size', ['Small', ['Cotton', ['Medium']], ['Wool', ['Medium']]], shown('size'));
+  dropdown('fit', ['Slim', ['Cotton', ['Regular']], ['Wool', ['Regular']]], shown('fit'));
+  dropdown('dept', ['Engineering', 'Sales'], (t, ctx) => {
+    if (t === 'Engineering') return ctx.fill(['Backend', 'Frontend']);
+    shown('dept')(t, ctx);
+  });
+  for (const o of document.querySelectorAll('#shade [role=option]')) o.addEventListener('click', () => {
+    for (const x of document.querySelectorAll('#shade [role=option]')) x.setAttribute('aria-selected', String(x === o));
+    REC.shade = o.textContent; mirror();
+  });
+  // City: its own list filters as it is typed; a click empties the box and records nothing; the list stays drawn
+  const city = document.getElementById('city'), cl = document.getElementById('city-list');
+  city.addEventListener('input', () => {
+    const v = city.value.trim().toLowerCase();
+    cl.replaceChildren(...['Chennai', 'Chandigarh', 'Pune'].filter(t => v && t.toLowerCase().startsWith(v)).map(t => {
+      const li = el('li', { role: 'menuitem' }, t);
+      li.addEventListener('click', () => { city.value = ''; city.setAttribute('aria-expanded', 'false'); });
+      return li;
+    }));
+    cl.hidden = !cl.children.length;
+    city.setAttribute('aria-expanded', String(!cl.hidden));
+  });
+  document.getElementById('extras').addEventListener('change', e => { document.getElementById('extras-q').hidden = !e.target.checked; });
+  // Skill: suggestions drawn at the end of the page while the box holds text
+  const skill = document.getElementById('skill');
+  const sugg = el('div', { role: 'listbox', class: 'pop', 'aria-label': 'Suggestions' });
+  sugg.hidden = true; document.body.append(sugg);
+  skill.addEventListener('input', () => {
+    sugg.replaceChildren(...(skill.value.trim() ? ['Java SE', 'Java EE', 'Python'] : []).map(t => {
+      const o = el('div', { role: 'option', 'aria-selected': 'false' }, t);
+      o.addEventListener('mousedown', e => { e.preventDefault(); skill.value = t; REC.skill = t; mirror(); sugg.hidden = true; });
+      return o;
+    }));
+    const r = skill.getBoundingClientRect();
+    sugg.style.left = r.left + scrollX + 'px'; sugg.style.top = r.bottom + scrollY + 'px';
+    sugg.hidden = !sugg.children.length;
+  });
+  skill.addEventListener('change', () => { REC.skill = skill.value; mirror(); });
+</script>

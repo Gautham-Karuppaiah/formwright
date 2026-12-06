@@ -1,0 +1,131 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Date questions answered only from a calendar of day buttons</title>
+<!--
+Traits:
+  - each date question is a box marked role=combobox with a "Select date" placeholder; pressing or focusing it opens
+    a calendar drawn at the end of the page (role=dialog, not modal): previous/next year and month buttons, the
+    month and year as buttons, then a grid with a column header per weekday and one gridcell per day holding a
+    button named in full ("Monday 30 November 2026") whose own text is only the day number
+  - the calendar opens on the month of the date the box holds, or on November 2026 when it is empty
+  - text typed into the box is kept only when it reads exactly like the box shows a date ("30 Nov 2026"); any
+    other text (30/11/2026, 2026-11-30) is thrown away when the box is left, and the box shows its last date again
+  - a day button sets the date, shows it as "30 Nov 2026" and closes the calendar; Escape or a press elsewhere
+    closes it without a change
+  - the answers are given as day/month/year, the way the applicant's files write dates
+All questions are filled in one call with refs from one snapshot. What each would send is in HARD.sent (ISO dates).
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 26px; width: 480px; }
+  .label { margin-bottom: 4px; }
+  .q input { width: 160px; font: inherit; padding: 6px; }
+  .cal { position: absolute; background: #fff; border: 1px solid #666; padding: 8px; z-index: 10; width: 280px; }
+  .cal .head { display: flex; justify-content: space-between; margin-bottom: 6px; }
+  .cal table { border-collapse: collapse; width: 100%; }
+  .cal td, .cal th { text-align: center; padding: 1px; }
+  .cal td button { width: 34px; height: 30px; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const DAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const pad = n => String(n).padStart(2, '0');
+  const iso = d => `${d.y}-${pad(d.m + 1)}-${pad(d.d)}`;
+  const shown = d => d ? `${pad(d.d)} ${MON[d.m]} ${d.y}` : '';
+  const parseShown = t => {
+    const m = /^(\d{1,2}) ([A-Z][a-z]{2}) (\d{4})$/.exec(t.trim());
+    if (!m || !MON.includes(m[2])) return null;
+    const d = { d: +m[1], m: MON.indexOf(m[2]), y: +m[3] };
+    return new Date(d.y, d.m, d.d).getDate() === d.d ? d : null;
+  };
+  let open = null;   // { inp, view: {y, m}, el }
+
+  function closeCal() { if (open) { open.el.remove(); open.inp.setAttribute('aria-expanded', 'false'); open = null; } }
+
+  function drawCal(inp, st) {
+    const el = open.el;
+    const { y, m } = open.view;
+    el.innerHTML = '';
+    const head = document.createElement('div'); head.className = 'head';
+    const nav = (label, dy, dm) => {
+      const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-label', label);
+      b.textContent = dy ? (dy < 0 ? '«' : '»') : (dm < 0 ? '‹' : '›');
+      b.addEventListener('mousedown', e => e.preventDefault());
+      b.addEventListener('click', () => {
+        let mm = open.view.m + dm, yy = open.view.y + dy;
+        if (mm < 0) { mm = 11; yy--; } if (mm > 11) { mm = 0; yy++; }
+        open.view = { y: yy, m: mm }; drawCal(inp, st);
+      });
+      return b;
+    };
+    const title = document.createElement('span');
+    const mb = document.createElement('button'); mb.type = 'button'; mb.textContent = MON[m];
+    const yb = document.createElement('button'); yb.type = 'button'; yb.textContent = String(y);
+    title.append(mb, yb);
+    head.append(nav('Previous year', -1, 0), nav('Previous month', 0, -1), title, nav('Next month', 0, 1), nav('Next year', 1, 0));
+    el.append(head);
+    const t = document.createElement('table'); t.setAttribute('role', 'grid');
+    const hr = t.createTHead().insertRow();
+    for (const d of DAY) { const th = document.createElement('th'); th.setAttribute('role', 'columnheader'); th.setAttribute('aria-label', d); th.textContent = d.slice(0, 2); hr.append(th); }
+    const tb = t.createTBody();
+    const first = new Date(y, m, 1).getDay(), days = new Date(y, m + 1, 0).getDate();
+    let row = tb.insertRow();
+    for (let i = 0; i < first; i++) row.insertCell().setAttribute('role', 'gridcell');
+    for (let d = 1; d <= days; d++) {
+      if ((first + d - 1) % 7 === 0 && d > 1) row = tb.insertRow();
+      const td = row.insertCell(); td.setAttribute('role', 'gridcell');
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = String(d);
+      b.setAttribute('aria-label', `${DAY[new Date(y, m, d).getDay()]} ${d} ${MONTH[m]} ${y}`);
+      b.addEventListener('mousedown', e => e.preventDefault());
+      b.addEventListener('click', () => { st.date = { y, m, d }; inp.value = shown(st.date); HARD.send(st.label, iso(st.date)); closeCal(); });
+      td.append(b);
+    }
+    el.append(t);
+  }
+
+  function openCal(inp, st) {
+    if (open && open.inp === inp) return;
+    closeCal();
+    const el = document.createElement('div'); el.className = 'cal'; el.setAttribute('role', 'dialog');
+    el.addEventListener('mousedown', e => e.preventDefault());
+    const r = inp.getBoundingClientRect();
+    el.style.left = (r.left + scrollX) + 'px'; el.style.top = (r.bottom + scrollY + 2) + 'px';
+    document.body.append(el);
+    const v = st.date || { y: 2026, m: 10 };
+    open = { inp, el, view: { y: v.y, m: v.m } };
+    inp.setAttribute('aria-expanded', 'true');
+    drawCal(inp, st);
+  }
+
+  function dateQ(label) {
+    const { body, labelId } = HARD.q(form, label);
+    const inp = document.createElement('input');
+    inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-expanded', 'false'); inp.setAttribute('aria-haspopup', 'dialog');
+    inp.setAttribute('aria-labelledby', labelId); inp.placeholder = 'Select date'; inp.autocomplete = 'off'; inp.size = 13;
+    const st = { label, date: null };
+    inp.addEventListener('focus', () => openCal(inp, st));
+    inp.addEventListener('mousedown', () => openCal(inp, st));
+    inp.addEventListener('input', () => {
+      const d = parseShown(inp.value);
+      if (d && open) { open.view = { y: d.y, m: d.m }; drawCal(inp, st); }
+    });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Escape') closeCal();
+      if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+    });
+    inp.addEventListener('blur', () => {
+      const d = parseShown(inp.value);
+      if (d) { st.date = d; HARD.send(label, iso(d)); }
+      inp.value = shown(st.date);
+      closeCal();
+    });
+    body.append(inp);
+  }
+
+  dateQ('Preferred Start Date');
+  dateQ('When are you graduating?');
+</script>

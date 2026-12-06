@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A file upload that draws a blocking notice over the whole form</title>
+<!--
+Traits:
+  - the résumé question is a hidden file input behind a "Select file" button; attaching a file redraws the question
+    with the file's name
+  - about half a second after a file is attached the page draws a notice the upload asked for, not the field the
+    tool is on: a full-window backdrop marked role=dialog aria-modal=true, with a heading, a paragraph of text and an
+    OK button. While it is up the backdrop takes every pointer event over the form; nothing is made inert, so
+    keyboard focus can still reach the boxes under it
+  - OK closes the notice and takes the file; the notice never closes by itself, Escape does nothing
+  - the text questions after it are plain labelled boxes
+All questions are filled in one call with refs from one snapshot. What each would send is in HARD.sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 22px; width: 480px; }
+  .label { margin-bottom: 4px; }
+  .q input[type=text], .q input[type=email] { width: 340px; font: inherit; padding: 6px; }
+  .file-name { margin-left: 8px; }
+  .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); z-index: 50; display: flex;
+    align-items: center; justify-content: center; }
+  .notice { background: #fff; width: 420px; padding: 18px 22px; border-radius: 6px; }
+  .notice h2 { font-size: 18px; margin: 0 0 10px; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  let pendingFile = '';
+
+  function upload() {
+    const { body, labelId } = HARD.q(form, 'Upload resume');
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.id = 'cv'; inp.hidden = true; inp.setAttribute('aria-labelledby', labelId);
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.textContent = 'Select file'; btn.setAttribute('aria-label', 'Select file - Upload resume');
+    btn.addEventListener('click', () => inp.click());
+    const name = document.createElement('span'); name.className = 'file-name';
+    inp.addEventListener('change', () => {
+      pendingFile = inp.files[0] ? inp.files[0].name : '';
+      name.textContent = pendingFile;
+      if (pendingFile) setTimeout(notice, 500);
+    });
+    body.append(inp, btn, name);
+  }
+
+  function notice() {
+    if (document.querySelector('.backdrop')) return;
+    const b = document.createElement('div');
+    b.className = 'backdrop';
+    b.setAttribute('role', 'dialog'); b.setAttribute('aria-modal', 'true'); b.setAttribute('aria-labelledby', 'notice-title');
+    b.innerHTML = `<div class="notice"><h2 id="notice-title">Data protection notice</h2>
+      <p>Before the file is read, confirm that you have read how the data in it is processed and stored.</p>
+      <button type="button" id="notice-ok">OK</button></div>`;
+    document.body.append(b);
+    b.querySelector('#notice-ok').addEventListener('click', () => {
+      b.remove();
+      HARD.send('Upload resume', pendingFile);
+    });
+  }
+
+  function text(label, type = 'text') {
+    const { body, labelId } = HARD.q(form, label);
+    const inp = document.createElement('input');
+    inp.type = type; inp.setAttribute('aria-labelledby', labelId);
+    inp.addEventListener('input', () => HARD.send(label, inp.value));
+    body.append(inp);
+  }
+
+  upload();
+  text('First Name');
+  text('Last Name');
+  text('Email', 'email');
+</script>

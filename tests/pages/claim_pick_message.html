@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A city box whose picked suggestion is checked by the server and turned down</title>
+<!--
+City: a plain text box (no combobox role) that suggests cities as you type. Only a picked suggestion counts; the box
+empties when it is left without one. A pick is sent to the server to verify; for "Bangalore" the server turns it
+down: the box empties and a plain line (not an alert, not tied to the box) says "We couldn't verify Bangalore.
+Choose a city from the list again." So the question shows the answer's word while nothing is chosen.
+"Chennai" verifies, so a person can see the widget work. <html data-claims> holds what the question sends.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { width: 420px; position: relative; }
+  input { font: inherit; width: 100%; }
+  ul { list-style: none; margin: 0; padding: 0; position: absolute; left: 0; right: 0; border: 1px solid #888; background: #fff; }
+  li { padding: 4px 8px; cursor: pointer; }
+  .msg { color: #a40; font-size: 13px; }
+</style>
+<body>
+<form onsubmit="return false">
+  <div class="q">
+    <label for="city">City</label>
+    <input id="city" type="text" autocomplete="off">
+    <div class="msg"></div>
+  </div>
+</form>
+<script>
+  const CITIES = ['Bangalore', 'Bangalore Rural', 'Chennai', 'Chandigarh'];
+  const STATE = { sent: { City: '' } };
+  const mirror = () => { document.documentElement.dataset.claims = JSON.stringify(STATE); };
+  const input = document.getElementById('city'), q = input.parentElement, msg = q.querySelector('.msg');
+  let list = null, chosen = '';
+  const close = () => { if (list) { list.remove(); list = null; } };
+  input.addEventListener('input', () => {
+    chosen = ''; STATE.sent.City = ''; mirror();
+    close();
+    const t = input.value.trim().toLowerCase();
+    const fit = t ? CITIES.filter(c => c.toLowerCase().startsWith(t)) : [];
+    if (!fit.length) return;
+    list = document.createElement('ul');
+    list.setAttribute('role', 'listbox');
+    for (const c of fit) {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option'); li.textContent = c;
+      li.addEventListener('mousedown', e => {
+        e.preventDefault();
+        input.value = c; close(); msg.textContent = 'Checking…';
+        setTimeout(() => {               // the server's verdict
+          if (c === 'Bangalore') { input.value = ''; msg.textContent = `We couldn't verify ${c}. Choose a city from the list again.`; return; }
+          chosen = c; STATE.sent.City = c; msg.textContent = ''; mirror();
+        }, 300);
+      });
+      list.append(li);
+    }
+    q.append(list);
+  });
+  input.addEventListener('blur', () => setTimeout(() => { close(); if (!chosen && !/Checking/.test(msg.textContent)) input.value = ''; }, 150));
+  mirror();
+</script>

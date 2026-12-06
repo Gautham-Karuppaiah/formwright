@@ -27,6 +27,9 @@ if (process.env.FORMWRIGHT_REACH !== '0')
 // FORMWRIGHT_TREE_NOTES=1: the snapshot also carries the facts it has no slot for (notes.js)
 if (process.env.FORMWRIGHT_TREE_NOTES === '1')
   require('./notes').install(tools.Tab);
+// frames drawn on screen that the snapshot cannot read are named after it (frames.js)
+if (process.env.FORMWRIGHT_FRAME_NOTES !== '0')
+  require('./frames').install(tools.Tab);
 // a ref whose element the page has since redrawn: the one element with its role and name (refind.js);
 // FORMWRIGHT_REFIND=0 leaves it out, for tests that show what it fixes
 const refind = require('./refind');

@@ -104,11 +104,11 @@ async function exchange(page, request, secrets) {
 
 async function run(page, request, secrets = {}) {
   try {
-    // Playwright actions must fail inside the tool call's budget so an expired call
-    // can release the page for the next read.
+    // The call stops itself before the client's per-call limit, so the model gets this reply (and the page lock
+    // is released) instead of a bare timeout. Single browser actions keep their own short timeouts.
     const realLimit = Number(process.env.TOOL_LIMIT_MS || process.env.MCP_TOOL_TIMEOUT || 1200000);
     const limit = realLimit * Number(process.env.PRACTICE_SPEED || 1);
-    if (Number.isFinite(limit) && limit > 0) page.setDefaultTimeout(limit);
+    const stopAfter = limit * 0.9;
     if (pendingCommands.has(page)) return {error: 'A previous browser action is still finishing. Check the page before retrying.'};
     let history = inventories.get(page);
     if (history?.url !== page.url()) {
@@ -125,7 +125,7 @@ async function run(page, request, secrets = {}) {
       const dir = process.env.FORMWRIGHT_WORKDAY_LOG;
       const log = step => dir && fs.appendFileSync(path.join(dir, 'steps.jsonl'), JSON.stringify({at: new Date().toISOString(), action: request.action, ...step}) + '\n');
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), limit);
+      const timeout = setTimeout(() => controller.abort(), stopAfter);
       const running = direct.run(page, request, log, controller.signal).catch(error => {
         if (controller.signal.aborted) return {error: `This Workday call ran past the ${Math.round(limit / 1000)} second per-call limit. Read the page before continuing.`};
         throw error;

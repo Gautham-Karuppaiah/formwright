@@ -89,9 +89,9 @@ async function type(page, text, h) {
     const base = shifted[ch] || (/^[A-Z]$/.test(ch) ? ch.toLowerCase() : null);
     if (base) {
       await s.down('Shift');
-      try { await pause(rand(25, 75)); await guard(h); await s.press(code(base), { delay: rand(45, 105) }); }
+      try { await pause(rand(25, 75)); await guard(h); await s.press(code(base), { delay: rand(45, 105) * (scope.getStore()?.timeScale ?? 1) }); }
       finally { await s.up('Shift'); }
-    } else await s.type(ch, { delay: rand(45, 105) });
+    } else await s.type(ch, { delay: rand(45, 105) * (scope.getStore()?.timeScale ?? 1) });
     await pause(rand(25, 130));
   }
   check();
@@ -234,11 +234,16 @@ module.exports = {
   runField: (ctl, end, fn) => scope.run({ ctl, end }, fn),
   withTimeScale: (timeScale, fn) => scope.run({ ...scope.getStore(), timeScale }, fn),
   point: (page, x, y) => move(page, x, y),
-  async clickPoint(page, x, y, count = 1) {
+  // `ready`, when given, is asked after the pointer arrives and before the button goes down; false = no press.
+  async clickPoint(page, x, y, count = 1, ready = null) {
     await move(page, x, y);
-    if (count === 2) return page.mouse.dblclick(x, y);
-    await page.mouse.down();
-    await page.mouse.up();
+    if (ready && !await ready()) return false;
+    if (count === 2) await page.mouse.dblclick(x, y);
+    else {
+      await page.mouse.down();
+      await page.mouse.up();
+    }
+    return true;
   },
   async wheel(page, x, y, dy) {
     await move(page, x, y);

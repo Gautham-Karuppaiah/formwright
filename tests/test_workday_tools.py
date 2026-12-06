@@ -51,8 +51,8 @@ def test_fill_reports_invalid_and_missing_fields():
         result = bridge.run({'action': 'fill', 'answers': {'Known': 'bad', 'missing': 'x'}})
     refused = result['fields']['information:g--known']
     assert refused['status'] == 'refused'
-    assert 'Send one enabled option' in refused['reason']
-    assert refused['options'] == inventory[0]['options']
+    assert 'Send one of the options listed' in refused['reason']
+    assert set(refused['options']) == {'A', 'B'}
     assert result['fields']['missing']['status'] == 'gave up'
     assert not result['passed']
 
@@ -67,25 +67,35 @@ def test_refusal_preserves_discovered_options():
          patch('discovered_page.prepare_field', side_effect=ChoiceRefusal('Choose an option.', options)), \
          patch.object(bridge, 'page_fill', return_value={'passed': True, 'fields': {}}):
         result = bridge.run({'action': 'fill', 'answers': {'Choice': 'missing'}})
-    assert result['fields']['information:g--choice']['options'] == options
+    assert result['fields']['information:g--choice']['options'] == ['Available']
     assert not result['passed']
 
 
-def test_searchable_list_requires_full_label_for_a_rendered_qualifier():
+def test_list_answers_in_words_search_or_walk_by_capability():
     import pytest
     from discovered_page import ChoiceRefusal, prepare_field
-    from list_options import Option, SearchPickerWidget
+    from list_options import ListRefusal, Option, PromptListWidget, SearchPickerWidget
 
     item = {'id': 'g--choice', 'group': 'g', 'field': 'choice', 'row': None,
             'kind': 'prompt', 'options': [], 'searchable': True}
-    paths = [(Option('a', 'Country (+12)', False, False),)]
-    with patch('discovered_page.list_page'), \
-         patch('discovered_page.discover_option_tree', return_value=(paths, False, False)):
-        with pytest.raises(ChoiceRefusal) as exc:
-            prepare_field(None, 'information', item, '+12')
-        assert exc.value.options == [{'id': 'a', 'label': 'Country (+12)'}]
-        field, _ = prepare_field(None, 'information', item, 'Search-only option')
+    with patch('discovered_page.list_page'), patch('discovered_page.resolve_paths') as walk:
+        field, value = prepare_field(None, 'information', item, 'University of Somewhere, Far Campus')
         assert isinstance(field.widget, SearchPickerWidget)
+        assert json.loads(value) == ['University of Somewhere, Far Campus']
+        walk.assert_not_called()
+    path = (Option('f', 'Boards', True, False), Option('x', 'Site', False, False))
+    with patch('discovered_page.list_page'), patch('discovered_page.allows_several', return_value=False), \
+         patch('discovered_page.resolve_paths', return_value=[path]) as walk:
+        field, _ = prepare_field(None, 'information', item, ['Boards', 'Site'])
+        assert isinstance(field.widget, PromptListWidget) and field.widget.ids == ('x',)
+        walk.assert_called_once()
+    with patch('discovered_page.list_page'), patch('discovered_page.allows_several', return_value=False), \
+         patch('discovered_page.resolve_paths', side_effect=ListRefusal('not here', ['Close one'])):
+        field, _ = prepare_field(None, 'information', {**item, 'searchable': False}, 'Elsewhere')
+        assert isinstance(field.widget, SearchPickerWidget)
+        with pytest.raises(ChoiceRefusal) as exc:
+            prepare_field(None, 'information', {**item, 'searchable': False}, ['Boards', 'Elsewhere'])
+        assert exc.value.options == [{'label': 'Close one'}]
 
 
 def test_dropdown_rejects_missing_and_disabled_options():
@@ -119,23 +129,6 @@ def test_human_labels_and_common_date_formats():
     assert normalize_date('01/31/2026') == '2026-01-31'
     with pytest.raises(ValueError, match='Send a date'):
         normalize_date('tomorrow')
-
-
-def test_flat_prompt_reader_rejects_folder_rows():
-    import pytest
-    from visible_prompt import discover_options
-
-    class FolderPage:
-        def read(self):
-            return {'links': {'fieldReachable': True}, 'view': {'popup': {
-                'grid': {'top': 0, 'scrollHeight': 100, 'height': 100},
-                'rows': [{'id': 'folder', 'text': 'Folder', 'index': 0, 'hasChildren': True}]}}}
-
-        def act(self, *args):
-            return {}
-
-    with pytest.raises(ValueError, match='contains folders'):
-        discover_options(FolderPage())
 
 
 def test_option_tree_reads_nested_folders_without_selecting():
@@ -192,35 +185,22 @@ def test_prompt_option_ambiguity_uses_ids_or_paths():
     assert match_path([first, (second[0], first[1])], 'Office') == first
 
 
-def test_page_read_adds_options_to_each_list():
+def test_page_read_opens_no_lists_and_sends_only_answer_facts():
     fields = [
-        {'kind': 'prompt', 'label': 'Source'},
-        {'kind': 'multipicker', 'label': 'Skills'},
-        {'kind': 'dropdown', 'label': 'Country'},
-        {'kind': 'choice', 'label': 'Agree', 'options': [{'label': 'Yes'}]},
+        {'kind': 'prompt', 'label': 'Source', 'options': [], 'value': [], 'markers': [{'tag': 'input'}]},
+        {'kind': 'dropdown', 'label': 'Country', 'options': [], 'value': 'India', 'markers': [{'tag': 'button'}]},
+        {'kind': 'choice', 'label': 'Agree', 'options': [{'label': 'Yes'}], 'markers': [{'tag': 'input'}]},
     ]
     for item in fields:
-        item.update(id=f'g--{item["label"]}', group='g', row=None, field=item['label'])
-    from list_options import Option
+        item.update(id=f'g--{item["label"]}', group='g', row=None, field=item['label'], searchable=False)
     with patch.object(bridge.Remote, 'send', return_value={'pages': ['information'], 'settle': {'settled': True}}), \
          patch('discovered_page.discover_fields', return_value=fields), \
-         patch('discovered_page.list_page', side_effect=lambda harness, name, field: field['label']), \
-         patch('discovered_page.discover_option_tree', side_effect=lambda label: ([(Option(label, label, False, False),)], False, label == 'Skills')), \
-         patch('discovered_page.dropdown_options', return_value=[{'label': 'India', 'disabled': False}]):
+         patch('discovered_page.list_page', side_effect=AssertionError('a page read opened a list')), \
+         patch('discovered_page.dropdown_options', side_effect=AssertionError('a page read opened a list')):
         result = bridge.run({'action': 'read'})
-    assert [item['options'][0]['label'] for item in result['fields']] == ['Source', 'Skills', 'India', 'Yes']
-
-
-def test_a_list_read_failure_keeps_the_other_field_inventory():
-    fields = [{'kind': 'prompt', 'options': []}, {'kind': 'text', 'options': []}]
-    with (
-        patch('discovered_page.discover_fields', return_value=fields),
-        patch('discovered_page.list_page'),
-        patch('discovered_page.discover_option_tree', side_effect=ValueError('The list is still loading.')),
-    ):
-        result = bridge.read_page_inventory(None, 'experience')
-    assert result[0]['optionReadError'] == 'The list is still loading.'
-    assert result[1] == {'kind': 'text', 'options': []}
+    assert [set(item) for item in result['fields']] == [
+        {'id', 'label', 'kind', 'answerId'}, {'id', 'label', 'kind', 'value', 'answerId'},
+        {'id', 'label', 'kind', 'options', 'answerId'}]
 
 
 def test_workday_path_has_no_replay_assumptions():
@@ -250,24 +230,20 @@ def test_workday_path_has_no_replay_assumptions():
 
 
 def test_prompt_uses_search_capability_instead_of_group_name():
-    import pytest
-    from discovered_page import ChoiceRefusal, prepare_field
+    from discovered_page import prepare_field
     from list_options import Option, PromptListWidget, SearchPickerWidget
 
     item = {'id': 'location--office', 'group': 'location', 'field': 'office', 'row': None,
             'kind': 'multipicker', 'searchable': True, 'options': []}
-    choices = [(Option('existing', 'Existing', False, False),)]
-    with patch('discovered_page.list_page'), patch('discovered_page.discover_option_tree', return_value=(choices, False, False)):
-        field, value = prepare_field(None, 'information', item, ['Remote office'])
+    with patch('discovered_page.list_page'), \
+         patch('discovered_page.resolve_paths', return_value=[(Option('u', 'Unknown', False, False),)]):
+        field, value = prepare_field(None, 'information', item, ['Remote office', 'Existing'])
         assert isinstance(field.widget, SearchPickerWidget)
-        assert json.loads(value) == ['Remote office']
-        field, _ = prepare_field(None, 'information', item, 'Existing')
-        assert isinstance(field.widget, PromptListWidget)
+        assert json.loads(value) == ['Remote office', 'Existing']
         field, value = prepare_field(None, 'information', {**item, 'kind': 'prompt'}, {'search': ['Remote office']})
-        assert isinstance(field.widget, SearchPickerWidget)
-        assert json.loads(value) == ['Remote office']
-        with pytest.raises(ChoiceRefusal):
-            prepare_field(None, 'information', {**item, 'group': 'skills', 'searchable': False}, 'Unknown')
+        assert isinstance(field.widget, SearchPickerWidget) and json.loads(value) == ['Remote office']
+        field, _ = prepare_field(None, 'information', {**item, 'group': 'skills', 'searchable': False}, 'Unknown')
+        assert isinstance(field.widget, PromptListWidget)
 
 
 def test_upload_validates_the_rendered_accept_list():
@@ -278,6 +254,27 @@ def test_upload_validates_the_rendered_accept_list():
     widget.validate_answer({'screen': {'accept': '.png,image/jpeg'}}, 'photo.png')
     with pytest.raises(ValueError, match='application/pdf'):
         widget.validate_answer({'screen': {'accept': 'application/pdf'}}, 'photo.png')
+
+
+def test_upload_counts_only_the_file_this_tool_placed():
+    from loop import first_move
+    from visible_upload import UploadWidget
+
+    widget = UploadWidget({'cv.pdf': {'name': 'cv.pdf', 'size': 10, 'type': 'application/pdf'}})
+    def snap(*files):
+        rows = [{'name': n, 'status': s, 'ours': o} for n, s, o in files]
+        return {'view': {'control': {'disabled': False}, 'files': rows, 'fieldReachable': True},
+                'screen': {'files': rows}, 'targets': [{'label': f'remove:{n}', 'reachable': True} for n, _, _ in files]}
+    older = snap(('cv.pdf', 'finished', False))
+    state = widget.read_state(older)
+    assert not widget.done(state, 'cv.pdf')
+    assert first_move(widget, state, older, 'cv.pdf', set()).move == 'click:remove:cv.pdf'
+    mine = snap(('cv.pdf', 'finished', True))
+    assert widget.done(widget.read_state(mine), 'cv.pdf') and widget.visible_done(widget.read_state(mine), mine)
+    both = snap(('cv.pdf', 'finished', True), ('cv old.pdf', 'finished', False))
+    assert first_move(widget, widget.read_state(both), both, 'cv.pdf', set()).move == 'click:remove:cv old.pdf'
+    empty = snap()
+    assert first_move(widget, widget.read_state(empty), empty, 'cv.pdf', set()).move == 'file:cv.pdf'
 
 
 def test_single_file_path_can_be_a_string_or_single_item_list(tmp_path):
@@ -295,53 +292,35 @@ def test_single_file_path_can_be_a_string_or_single_item_list(tmp_path):
         prepare_field(None, 'experience', item, [str(pdf), str(pdf)])
 
 
-def test_long_option_lists_are_shortened_for_the_model():
-    fields = [{'id': 'g--school', 'group': 'g', 'field': 'school', 'row': None, 'label': 'School', 'kind': 'prompt'}]
-    from list_options import Option
-    paths = [(Option(str(i), f'School {i}', False, False),) for i in range(500)]
-    with patch.object(bridge.Remote, 'send', return_value={'pages': ['experience'], 'settle': {'settled': True}}), \
-         patch('discovered_page.discover_fields', return_value=fields), \
-         patch('discovered_page.list_page', return_value=None), \
-         patch('discovered_page.discover_option_tree', return_value=(paths, False, False)):
-        result = bridge.run({'action': 'read'})
-    item = result['fields'][0]
-    assert len(item['options']) == bridge.OPTIONS_SHOWN and item['optionCount'] == 500
-    assert len(json.dumps(result)) < 10000
+def test_refusal_shows_at_most_ten_closest_labels():
+    labels = [f'School {i}' for i in range(500)] + ['Indian Institute of Technology Madras']
+    shown = bridge.options_reply([{'label': label} for label in labels], 'IIT Madras')['options']
+    assert len(shown) == 10 and shown[0] == 'Indian Institute of Technology Madras'
 
 
-def test_long_option_lists_are_shortened_for_the_model():
-    fields = [{'id': 'g--school', 'group': 'g', 'field': 'school', 'row': None, 'label': 'School', 'kind': 'prompt'}]
-    from list_options import Option
-    paths = [(Option(str(i), f'School {i}', False, False),) for i in range(500)]
-    with patch.object(bridge.Remote, 'send', return_value={'pages': ['experience'], 'settle': {'settled': True}}), \
-         patch('discovered_page.discover_fields', return_value=fields), \
-         patch('discovered_page.list_page', return_value=None), \
-         patch('discovered_page.discover_option_tree', return_value=(paths, False, False)):
-        result = bridge.run({'action': 'read'})
-    item = result['fields'][0]
-    assert len(item['options']) == bridge.OPTIONS_SHOWN and item['optionCount'] == 500
-    assert len(json.dumps(result)) < 10000
+def test_answers_in_words_match_one_label_or_none():
+    from answer_match import pick
+    labels = ['Yes', 'No', "Bachelor's Degree", 'Master of Science', 'India (+91)', 'Software Engineering',
+              'Engineering Management']
+    assert pick(labels, 'yes') == 'Yes'
+    assert pick(labels, 'Bachelors') == "Bachelor's Degree"
+    assert pick(labels, 'India') == 'India (+91)'
+    assert pick(labels, 'Engineering') is None
+    assert pick(labels, 'Doctorate') is None
 
 
-def test_many_large_lists_stay_compact_and_keep_selected_options():
-    items = [{'id': f'g--field{i}', 'group': 'g', 'field': f'field{i}', 'row': None,
-              'label': f'Field {i}', 'kind': 'prompt',
-              'options': [{'label': f'Choice {j}', 'selected': j == 499} for j in range(500)]}
-             for i in range(30)]
-    result = bridge.inventory_reply(items, 'experience')
-    assert len(json.dumps(result)) < 25000
-    assert all(item['optionCount'] == 500 for item in result)
-    assert all(any(option.get('selected') for option in item['options']) for item in result)
+def test_workday_tools_offered_and_allowed_are_the_same():
+    from formwright_private import workday_prompt
+    seen = {}
 
-
-def test_live_tools_offered_and_allowed_are_the_same():
-    from formwright_private.live_workday_once import configure_live_tools
-    cmd = ['claude', '--allowedTools', 'mcp__pw']
-    env = {}
-    configure_live_tools(cmd, env)
-    offered = set(env['FORMWRIGHT_BROWSER_TOOL_ALLOWLIST'].split(','))
+    def fake_cmd(task, model, mcp_args, budget, mcp_env=None):
+        seen.update(mcp_env)
+        return ['claude', '--allowedTools', 'mcp__pw']
+    with patch.object(workday_prompt.plain, '_cmd', side_effect=fake_cmd):
+        cmd = workday_prompt.workday_command('task', [], 1.0, {'PYTHONPATH': '.'})
+    offered = set(seen['FORMWRIGHT_BROWSER_TOOL_ALLOWLIST'].split(','))
     allowed = {name.removeprefix('mcp__pw__') for name in cmd[2:]}
-    assert offered == allowed
+    assert offered == allowed == set(workday_prompt.WORKDAY_TOOLS)
     assert {'browser_find', 'browser_take_screenshot', 'browser_snapshot'} <= offered
 
 
@@ -351,7 +330,7 @@ def test_live_server_lists_only_allowed_tools():
     from mcp import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
     from formwright import pwmcp
-    from formwright_private.live_workday_once import LIVE_TOOLS
+    from formwright_private.workday_prompt import WORKDAY_TOOLS as LIVE_TOOLS
 
     async def check():
         argv = pwmcp.command('--headless', '--caps', 'vision')

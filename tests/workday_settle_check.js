@@ -20,7 +20,6 @@ const server = http.createServer((req, res) => {
   const page = await browser.newPage();
   const network = visible.trackRequests(page);
   await page.goto(base + '/');
-  await visible.trackTimers(page);
   const time = async (name, setup) => {
     await page.evaluate(setup);
     const began = Date.now();

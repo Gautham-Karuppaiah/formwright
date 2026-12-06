@@ -76,8 +76,8 @@ works, then do the rest the same way. Take a snapshot only when you need to see 
 
 WORKDAY_NOTE = """
 On a Workday application, use mcp__pw__workday_read_page to read the fields. Answer from the applicant's files and call
-mcp__pw__workday_fill_page with the answers for that page. Fix refused or unsuccessful answers using the returned reasons
-and options, then use mcp__pw__workday_save_continue. Handle any save errors and repeat on the next page. Stop at Review.
+mcp__pw__workday_fill_page with the answers for that page, each in words; the filler finds them in the lists. Fix refused
+or unsuccessful answers using the returned reasons and closest labels, then use mcp__pw__workday_save_continue. Handle any save errors and repeat on the next page. Stop at Review.
 If your task starts with the questions already open, report a return to sign-in as a page_or_tools issue.
 """
 

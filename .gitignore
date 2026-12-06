@@ -12,3 +12,4 @@ dist/
 bench/runs/
 bench/site/node_modules/
 bench/site/dist/
+.claude/settings.local.json

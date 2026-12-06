@@ -1,4 +1,5 @@
-"""Real-clock quiet waits: no fixed delay, page timers and replies awaited, unanswered requests stop counting."""
+"""Real-clock quiet waits: no fixed delay, replies and smooth scrolls awaited, unanswered requests and page timers
+never hold it open. A field waits for its own result in the fill loop, not here."""
 import importlib
 import json
 import subprocess
@@ -17,10 +18,10 @@ def run_cases():
 def test_real_clock_settle():
     cases = run_cases()
     assert cases['idle']['settled'] and cases['idle']['ms'] < 400
-    assert cases['timer']['value'] == 'timer' and cases['timer']['ms'] < 800
+    assert cases['timer']['settled'] and cases['timer']['ms'] < 800
     assert cases['slow-request']['value'] == 'reply' and cases['slow-request']['ms'] < 1000
     assert cases['hung-request']['settled'] and cases['hung-request']['ms'] < 10000
     assert cases['hung-request']['stale'] and cases['hung-request']['stale'][0].endswith('/hang')
-    assert cases['after-hung']['value'] == 'later' and cases['after-hung']['ms'] < 600
+    assert cases['after-hung']['settled'] and cases['after-hung']['ms'] < 600
     assert cases['long-timer']['settled'] and cases['long-timer']['ms'] < 400
     assert cases['smooth-scroll']['settled'] and cases['smooth-scroll']['value'] == 'new'

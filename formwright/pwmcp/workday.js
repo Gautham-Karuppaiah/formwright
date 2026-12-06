@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '../..');
 const fill = path.join(root, 'docs/workday/local/fill');
 const { execute } = require(path.join(fill, 'browser_commands'));
 const visible = require(path.join(fill, 'visible'));
+const direct = require(path.join(fill, 'direct'));
 const logged = new WeakSet();
 const pendingCommands = new WeakMap();
 const inventories = new WeakMap();
@@ -109,7 +110,20 @@ async function run(page, request, secrets = {}) {
       history = {url: page.url(), aliases: {}};
       inventories.set(page, history);
     }
-    const result = await exchange(page, {...request, aliases: history.aliases}, secrets);
+    let result;
+    if (process.env.FORMWRIGHT_WORKDAY_OLD === '1') result = await exchange(page, {...request, aliases: history.aliases}, secrets);
+    else {
+      const host = new URL(page.url()).hostname;
+      if (!(host.endsWith('.myworkdayjobs.com') || host.endsWith('.myworkday.com'))) throw Error('Workday application page required');
+      await human.install(page, secrets);
+      if (!logged.has(page)) { logNetwork(page); logged.add(page); }
+      const dir = process.env.FORMWRIGHT_WORKDAY_LOG;
+      const log = step => dir && fs.appendFileSync(path.join(dir, 'steps.jsonl'), JSON.stringify({at: new Date().toISOString(), action: request.action, ...step}) + '\n');
+      const running = direct.run(page, request, log).finally(() => pendingCommands.delete(page));
+      pendingCommands.set(page, running);
+      result = await running;
+      log({done: true, result: JSON.stringify(result).slice(0, 4000)});
+    }
     const items = result.inventory || (request.action === 'read' ? result.fields : []);
     if (result.page && Array.isArray(items)) {
       const aliases = history.aliases[result.page] ??= Object.create(null);
@@ -135,8 +149,8 @@ function workdayTools(z, tabTool) {
     response.addTextResult(JSON.stringify(result));
   }});
   return {
-    workday_read_page: tool('workday_read_page', 'Read the current Workday application page and its fields.', z.object({}), 'read', 'readOnly'),
-    workday_fill_page: tool('workday_fill_page', 'Fill Workday fields using unique labels or answerId values from the page read. Use the numbered answerId for a repeated row.', z.object({
+    workday_read_page: tool('workday_read_page', 'Read the current Workday application page: each field, its current value, and the choices of radio and checkbox groups. Lists are not opened.', z.object({}), 'read', 'readOnly'),
+    workday_fill_page: tool('workday_fill_page', 'Fill Workday fields using unique labels or answerId values from the page read. Use the numbered answerId for a repeated row. Send list answers in words; a refusal shows up to 10 of the closest labels.', z.object({
       answers: z.record(z.string(), z.any()),
       openRowSections: z.array(z.string()).optional().describe(
         'Open the first row in empty sections by exact headings from workday_read_page. Send answers: {} to get the new answer IDs before filling.'),

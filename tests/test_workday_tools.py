@@ -21,7 +21,7 @@ def test_tool_schemas():
     script = """
 const {z} = require(process.argv[1] + '/lib/utilsBundle');
 const tools = require('./formwright/pwmcp/workday').workdayTools(z, t => t);
-for (const name of ['workday_read_page', 'workday_fill_page', 'workday_save_continue']) {
+for (const name of ['workday_read_page', 'workday_fill_page', 'workday_save_continue', 'workday_back', 'workday_remove_row']) {
   if (!tools[name] || tools[name].schema.name !== name) throw Error(name);
 }
 if (!tools.workday_fill_page.schema.inputSchema.safeParse({answers:{name:'value'}}).success) throw Error('valid answers');
@@ -321,6 +321,8 @@ def test_workday_tools_offered_and_allowed_are_the_same():
     offered = set(seen['FORMWRIGHT_BROWSER_TOOL_ALLOWLIST'].split(','))
     allowed = {name.removeprefix('mcp__pw__') for name in cmd[2:]}
     assert offered == allowed == set(workday_prompt.WORKDAY_TOOLS)
+    assert {'workday_back', 'workday_remove_row'} <= set(seen['FORMWRIGHT_MCP_TOOLS'].split(','))
+    assert 'join(WORKDAY_MCP_TOOLS)' in (ROOT / 'formwright_private/plain.py').read_text()
     assert {'browser_find', 'browser_take_screenshot', 'browser_snapshot'} <= offered
 
 
@@ -349,7 +351,7 @@ def test_live_server_lists_only_allowed_tools():
 
     async def check():
         argv = pwmcp.command('--headless', '--caps', 'vision')
-        env = {**os.environ, 'FORMWRIGHT_MCP_TOOLS': ','.join(LIVE_TOOLS[:3]),
+        env = {**os.environ, 'FORMWRIGHT_MCP_TOOLS': ','.join(name for name in LIVE_TOOLS if name.startswith('workday_')),
                'FORMWRIGHT_BROWSER_TOOL_ALLOWLIST': ','.join(LIVE_TOOLS)}
         async with stdio_client(StdioServerParameters(command=argv[0], args=argv[1:], cwd=str(ROOT), env=env)) as (read, write):
             async with ClientSession(read, write) as client:
@@ -357,3 +359,10 @@ def test_live_server_lists_only_allowed_tools():
                 assert {tool.name for tool in (await client.list_tools()).tools} == set(LIVE_TOOLS)
 
     asyncio.run(check())
+
+
+def test_empty_sections_back_and_search_response_through_tool_layer():
+    import importlib
+    driver = Path(importlib.import_module('patchright').__file__).parent / 'driver'
+    subprocess.run([str(driver / 'node'), str(ROOT / 'tests/workday_gaps_check.js'), str(driver / 'package')],
+                   cwd=ROOT, check=True, timeout=60)

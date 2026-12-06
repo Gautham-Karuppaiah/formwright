@@ -29,7 +29,14 @@ function logNetwork(page) {
       method: request.method(), type: request.resourceType(), url: request.url().slice(0, 300), frame, ...extra}) + '\n');
   };
   page.on('request', r => write('start', r));
-  page.on('requestfinished', async r => write('end', r, {status: (await r.response().catch(() => null))?.status()}));
+  page.on('requestfinished', async r => {
+    const response = await r.response().catch(() => null);
+    let body;
+    if (response && r.method() === 'GET' && /\/values\/|\/prompt(?:s)?(?:\/|\?|$)|\/schools(?:\?|$)|[?&]search=/i.test(r.url())) {
+      try { body = (await response.text()).slice(0, 12000); } catch {}
+    }
+    write('end', r, {status: response?.status(), body});
+  });
   page.on('requestfailed', r => write('failed', r, {error: r.failure()?.errorText}));
   page.on('framenavigated', f => { if (f === page.mainFrame()) fs.appendFileSync(file, JSON.stringify({at: new Date().toISOString(), event: 'navigated', url: f.url().slice(0, 300)}) + '\n'); });
 }
@@ -167,7 +174,9 @@ function workdayTools(z, tabTool) {
       rowSections: z.record(z.string(), z.string()).optional().describe(
         'For a first row whose section has a custom heading, map its group ID to the heading returned by workday_read_page.'),
     }), 'fill', 'action'),
-    workday_save_continue: tool('workday_save_continue', 'Save and continue on the current Workday page; stops at Review.', z.object({}), 'save', 'action'),
+    workday_save_continue: tool('workday_save_continue', 'Save and continue; check empty sections against the applicant files first.', z.object({checkedEmptySections: z.array(z.string()).optional()}), 'save', 'action'),
+    workday_remove_row: tool('workday_remove_row', 'Remove one unwanted row by its exact heading from the page read.', z.object({heading: z.string()}), 'removeRow', 'action'),
+    workday_back: tool('workday_back', 'Go back one application page to correct an answer.', z.object({}), 'back', 'action'),
   };
 }
 module.exports = { workdayTools, run };

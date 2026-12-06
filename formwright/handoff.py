@@ -20,6 +20,18 @@ from pathlib import Path
 TOOL = re.compile(r"^mcp__\w+?__")
 
 
+def claim_split(control):
+    """Atomically end the current session unless a send decision is already pending."""
+    from .control import change
+
+    def claim(state):
+        if state.get("send_pending") or state.get("approval_pending"):
+            return False
+        state["split"] = True
+        return True
+    return change(control, claim)
+
+
 def _ctx(usage):
     return sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
 

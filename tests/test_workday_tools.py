@@ -324,6 +324,21 @@ def test_workday_tools_offered_and_allowed_are_the_same():
     assert {'browser_find', 'browser_take_screenshot', 'browser_snapshot'} <= offered
 
 
+def test_worker_prompt_calls_readiness_and_respects_dry_run():
+    from formwright_private import workday_prompt
+    with patch.object(workday_prompt, '_real_files', return_value='supported facts'):
+        dry = workday_prompt.build_prompt('https://workday.test/review', 'resume.pdf', 'resume text',
+                                          worker=True, dry_run=True)
+        live = workday_prompt.build_prompt('https://workday.test/review', 'resume.pdf', 'resume text',
+                                           worker=True, dry_run=False)
+        public = workday_prompt.build_prompt('https://workday.test/review', 'resume.pdf', 'resume text')
+    assert 'mcp__applicant__ready_to_send' in dry
+    assert 'ends it unsent without waiting' in dry and 'must not click Submit' in dry
+    assert 'If the tool says Send it' in live
+    assert 'mcp__applicant__ready_to_send' not in public
+    assert 'do not click the final Submit or Apply button' in public
+
+
 def test_live_server_lists_only_allowed_tools():
     import asyncio
     import os

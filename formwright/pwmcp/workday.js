@@ -104,6 +104,11 @@ async function exchange(page, request, secrets) {
 
 async function run(page, request, secrets = {}) {
   try {
+    // Playwright actions must fail inside the tool call's budget so an expired call
+    // can release the page for the next read.
+    const realLimit = Number(process.env.TOOL_LIMIT_MS || process.env.MCP_TOOL_TIMEOUT || 1200000);
+    const limit = realLimit * Number(process.env.PRACTICE_SPEED || 1);
+    if (Number.isFinite(limit) && limit > 0) page.setDefaultTimeout(limit);
     if (pendingCommands.has(page)) return {error: 'A previous browser action is still finishing. Check the page before retrying.'};
     let history = inventories.get(page);
     if (history?.url !== page.url()) {
@@ -119,7 +124,12 @@ async function run(page, request, secrets = {}) {
       if (!logged.has(page)) { logNetwork(page); logged.add(page); }
       const dir = process.env.FORMWRIGHT_WORKDAY_LOG;
       const log = step => dir && fs.appendFileSync(path.join(dir, 'steps.jsonl'), JSON.stringify({at: new Date().toISOString(), action: request.action, ...step}) + '\n');
-      const running = direct.run(page, request, log).finally(() => pendingCommands.delete(page));
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), limit);
+      const running = direct.run(page, request, log, controller.signal).catch(error => {
+        if (controller.signal.aborted) return {error: `This Workday call ran past the ${Math.round(limit / 1000)} second per-call limit. Read the page before continuing.`};
+        throw error;
+      }).finally(() => { clearTimeout(timeout); pendingCommands.delete(page); });
       pendingCommands.set(page, running);
       result = await running;
       log({done: true, result: JSON.stringify(result).slice(0, 4000)});

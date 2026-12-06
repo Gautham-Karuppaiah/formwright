@@ -9,6 +9,10 @@ from . import handoff
 
 UI_ONLY_FEATURES = ("Translate", "LensOverlay", "GlobalMediaControls", "DialMediaRouteProvider", "OptimizationHints",
                     "NetworkTimeServiceQuerying", "AimEnabled")
+ALLOWANCE_STOP = "application allowance exhausted"
+TIME_STOP = "application time limit reached"
+UNPRICED_STOP = "session ended without final usage; further automated spending stopped"
+SESSIONS_STOP = "session limit reached"
 
 
 def run(text, model, directory, timeout, budget, tokens, build, drive, route=None, control=None, max_sessions=8,
@@ -29,7 +33,7 @@ def run(text, model, directory, timeout, budget, tokens, build, drive, route=Non
         if budget_remaining:
             remaining = min(remaining, budget_remaining())
         if remaining <= .001 or seconds <= 0:
-            stop = "application allowance exhausted" if remaining <= .001 else "application time limit reached"
+            stop = ALLOWANCE_STOP if remaining <= .001 else TIME_STOP
             break
         if session_policy:
             model, stop = session_policy(number, max_sessions, model)
@@ -76,7 +80,7 @@ def run(text, model, directory, timeout, budget, tokens, build, drive, route=Non
             continue
         break
     else:
-        stop = "session limit reached"
+        stop = SESSIONS_STOP
     if stop:
         result.update(state="needs_user", note=stop + (": " + result.get("note", "") if result.get("note") else ""),
                       recovery_stop=stop)

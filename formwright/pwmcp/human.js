@@ -107,6 +107,30 @@ function operation(page, fn, { target, budget } = {}) {
   });
 }
 
+// Person-like first, plain Playwright if it cannot finish (never worse than plain Playwright). Whether the plain
+// action may run is decided by what already reached the page: nothing pressed -> the plain action; text partly typed
+// -> the plain action that replaces the whole value; a press sent or still in flight -> never again (a second press
+// can send a form twice), the facts go to the caller. The tool call's own stop ends it without a plain try.
+async function personFirst(page, what, person, plain, { target, budget, text = false } = {}) {
+  let act = null;
+  try {
+    return await operation(page, a => { act = a; return person(a); }, { target, budget });
+  } catch (error) {
+    const store = scope.getStore();
+    if (!act || states.get(page).pending || act.inFlight || (!text && act.pressed.length) ||
+        store?.ctl?.stopped || store?.signal?.aborted) {
+      act?.own?.dispose().catch(() => {});
+      throw error;
+    }
+    const result = await plain(act);
+    const why = String(error?.message || error).split('\n')[0];
+    const msg = `The person-like ${what} could not finish (${why}); a direct ${what} was made.`;
+    if (store?.ctl) (store.ctl.inputNotes ??= []).push(msg);
+    else states.get(page).notes.push(msg);
+    return result;
+  }
+}
+
 // The native actionability wait retains its caller's timeout, bounded only by an enclosing tool deadline.
 function opts(options = {}, remaining = left()) {
   check();
@@ -385,10 +409,10 @@ function patchTarget(proto, pageFor) {
     proto[name] = async function (options = {}) {
       const page = await pageFor(this);
       if (!states.has(page) || options.trial || options.force) return original.call(this, options);
-      return operation(page, async () => {
+      return personFirst(page, name, async () => {
         const point = await prepareClick(page, this, options);
         await performClick(page, this, original, name, options, point);
-      }, { target: this });
+      }, () => original.call(this, options), { target: this });
     };
   }
 
@@ -398,7 +422,7 @@ function patchTarget(proto, pageFor) {
     proto[name] = async function (value, options = {}) {
       const page = await pageFor(this);
       if (!states.has(page)) return original.call(this, value, options);
-      return operation(page, async action => {
+      return personFirst(page, name === 'fill' ? 'fill' : 'typing', async action => {
         const h = this.elementHandle ? await browserCall(page, () => this.elementHandle(opts(options))) : this;
         if (h !== this) action.dispose = h;
         action.target = h;
@@ -425,6 +449,7 @@ function patchTarget(proto, pageFor) {
         const text = String(value), keys = [...text];
         action.total = keys.length;
         const prefix = name === 'fill' ? '' : k.value ?? (await browserCall(page, () => h.inputValue()));
+        action.prefix = prefix;
         const whole = () => putWhole(page, h, fills.get(Object.getPrototypeOf(h)), prefix + text, options);
         if (action.secret) return whole();
         // Prepared text can be pasted. Assess a single sentence before dispatching any pointer event.
@@ -463,7 +488,9 @@ function patchTarget(proto, pageFor) {
           note('keys were too slow to type it all in the time left; put the text in whole');
           return whole();
         }
-      }, { target: this });
+      }, action => name === 'fill' || action.prefix == null
+        ? (name === 'fill' ? nativeFill : original).call(this, value, options)
+        : nativeFill.call(this, action.prefix + String(value), options), { target: this, text: true });
     };
   }
 }
@@ -473,8 +500,8 @@ async function install(page, secrets = {}) {
   if (states.has(page)) { states.get(page).secrets = new Set(Object.values(secrets)); return; }
   const m = page.mouse, k = page.keyboard;
   const s = {
-    secrets: new Set(Object.values(secrets)), cursor: { x: 0, y: 0 },
-    move: m.move.bind(m), type: k.type.bind(k), press: k.press.bind(k), down: k.down.bind(k), up: k.up.bind(k),
+    secrets: new Set(Object.values(secrets)), cursor: { x: 0, y: 0 }, notes: [],
+    click: m.click.bind(m), move: m.move.bind(m), type: k.type.bind(k), press: k.press.bind(k), down: k.down.bind(k), up: k.up.bind(k),
   };
   states.set(page, s);
   // Coordinate tools stay available as a direct alternative and update the next stroke's origin.
@@ -490,23 +517,32 @@ async function install(page, secrets = {}) {
       s.cursor = { x, y };
     });
   }
-  k.type = async (text, { budget } = {}) => operation(page, async action => {
+  k.type = async (text, { budget } = {}) => personFirst(page, 'typing', async action => {
     const h = await active(page);
-    action.target = action.dispose = h;
+    action.target = h;
+    action.own = h;          // kept for the plain try when this fails, released here when it finishes
     const k = await browserCall(page, () => h.evaluate(e => ({
       password: e.tagName === 'INPUT' && e.type === 'password',
       value: e.value ?? e.textContent ?? '',
     })));
+    action.prefix = k.value;
     action.secret = k.password || s.secrets.has(text);
     const keys = [...text];
     action.total = keys.length;
-    if (!action.secret && await type(page, keys, h)) return;
-    if (!action.secret) {
-      await guard(page, h);
-      note('keys were too slow to type it all in the time left; put the text in whole');
+    if (!(!action.secret && await type(page, keys, h))) {
+      if (!action.secret) {
+        await guard(page, h);
+        note('keys were too slow to type it all in the time left; put the text in whole');
+      }
+      await putWhole(page, h, fills.get(Object.getPrototypeOf(h)), k.value + text);
     }
-    await putWhole(page, h, fills.get(Object.getPrototypeOf(h)), k.value + text);
-  }, { budget });
+    h.dispose().catch(() => {});
+  }, async action => {
+    if (!action.target || action.prefix == null) return s.type(text);
+    const h = action.target;
+    try { await fills.get(Object.getPrototypeOf(h)).call(h, action.prefix + text); }
+    finally { h.dispose().catch(() => {}); }
+  }, { budget, text: true });
   patchTarget(Object.getPrototypeOf(page.locator('body')), e => e.page());
   const h = await page.locator('body').elementHandle().catch(() => null);
   if (h) {
@@ -520,6 +556,8 @@ module.exports = {
   on: process.env.FORMWRIGHT_HUMAN_INPUT !== '0',
   install,
   pause,
+  // the lines saying a plain action stood in for a person-like one, for the reply of the tool that caused them
+  takeNotes(page) { const s = states.get(page); return s ? s.notes.splice(0) : []; },
   withStopSignal: (signal, fn) => scope.run({ ...scope.getStore(), signal, ctl: {
     get stopped() { return signal?.aborted; },
   }, timeScale: scope.getStore()?.timeScale ?? Number(process.env.PRACTICE_SPEED || 1) }, fn),
@@ -537,7 +575,7 @@ module.exports = {
   point: (page, x, y) => operation(page, () => move(page, x, y)),
   // Ask again when the pointer arrives. Only the visible target may receive the press.
   clickPoint(page, x, y, count = 1, ready = null) {
-    return operation(page, async action => {
+    return personFirst(page, 'click', async action => {
       await move(page, x, y);
       stage('waiting for the element to be ready');
       if (ready && !await browserCall(page, ready)) return false;
@@ -554,6 +592,10 @@ module.exports = {
         action.inFlight = false;
         action.pressed.push('The mouse button was pressed again');
       }
+      return true;
+    }, async () => {
+      if (ready && !await ready()) return false;
+      await states.get(page).click(x, y, { clickCount: count });
       return true;
     });
   },

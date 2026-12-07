@@ -72,7 +72,22 @@ function defs(S) {
   D.steps = t => (Array.isArray(t) ? t : String(t ?? '').split(/\s*›\s*|\s+>\s+/)).map(D.bareName).filter(Boolean);
   // two paths with the same steps, each the same text
   D.samePath = (a, b) => { const x = D.steps(a), y = D.steps(b); return x.length === y.length && x.every((s, i) => D.same(s, y[i])); };
-  D.byId = (el, id) => (el && el.getRootNode && el.getRootNode().getElementById?.(id)) || document.getElementById(id);
+  // Every match in the document and inside every open shadow root in it: a person sees what web components draw,
+  // and Playwright's own locators reach it the same way.
+  D.deepAll = (sel, root = document) => {
+    const out = [...root.querySelectorAll(sel)];
+    for (const e of root.querySelectorAll('*')) if (e.shadowRoot) out.push(...D.deepAll(sel, e.shadowRoot));
+    return out;
+  };
+  // the element with this id in the element's own shadow root, then each enclosing one, then the document
+  D.byId = (el, id) => {
+    for (let r = el?.getRootNode?.(); r; r = r.host?.getRootNode?.()) {
+      const hit = r.getElementById?.(id);
+      if (hit) return hit;
+      if (!r.host) break;
+    }
+    return document.getElementById(id);
+  };
   // drawn: it has a box with area and is not hidden by CSS visibility (an opacity-0 native box under a drawn
   // stand-in is still the real control)
   D.drawn = e => {
@@ -92,9 +107,14 @@ function defs(S) {
     return D.clean(lab || e.getAttribute('aria-label') || by ||
                    (e.tagName === 'FIELDSET' ? e.querySelector('legend')?.innerText : '') || '');
   };
+  // the text drawn inside an element as a person sees it, following slots to the text a component shows through them
+  D.drawnText = n => n.nodeType === 3 ? n.data :
+    n.nodeType !== 1 ? '' :
+    n.localName === 'slot' ? n.assignedNodes({ flatten: true }).map(D.drawnText).join(' ') :
+    [...(n.shadowRoot || n).childNodes].map(D.drawnText).join(' ');
   // Matching uses the explicit accessible name, otherwise the first visible line; replies retain the whole row.
-  D.optionName = e => D.bareName(D.labelOf(e) || String(e.innerText || e.textContent || '').split(/\n/).find(t => t.trim()) || '');
-  D.optionText = e => D.clean(e.innerText || e.textContent || D.optionName(e));
+  D.optionName = e => D.bareName(D.labelOf(e) || String(e.innerText || e.textContent || D.drawnText(e)).split(/\n/).find(t => t.trim()) || '');
+  D.optionText = e => D.clean(e.innerText || e.textContent || D.drawnText(e) || D.optionName(e));
   // Repeated names need their visible group heading both when choosing and when proving the saved selection.
   D.listboxItems = e => {
     const all = [...e.querySelectorAll(D.OPTION)].filter(D.seen).map(o => {

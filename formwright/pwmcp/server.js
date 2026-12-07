@@ -146,14 +146,21 @@ for (const tool of tools.browserTools) {
     }
   };
 }
-// FORMWRIGHT_TRACE=1: a Playwright trace (actions, DOM snapshots, screenshots, network) from the first tool call,
-// written live so a run that is killed still leaves it
+// FORMWRIGHT_TRACE=1: a Playwright trace (actions, screenshots, network) from the first tool call, written live so a
+// run that is killed still leaves it. Started here, not with the MCP context's startTracing, because that one always
+// takes DOM snapshots: a copy of every frame before and after each page call, measured on a live form at a median
+// 235 ms per call against 4 ms without, which slows every read and key press the tools make.
 if (process.env.FORMWRIGHT_TRACE === '1') {
   for (const tool of tools.browserTools) {
     const handle = tool.handle;
     tool.handle = async (context, params, response) => {
-      if (!context._tracing)
-        await context.startTracing().catch(e => process.stderr.write(`trace not started: ${e}\n`));
+      if (!context._formwrightTracing) {
+        context._formwrightTracing = true;
+        try {
+          const browserContext = await context.ensureBrowserContext();
+          await browserContext.tracing.start({ name: `trace-${Date.now()}`, screenshots: true, snapshots: false, live: true });
+        } catch (e) { process.stderr.write(`trace not started: ${e}\n`); }
+      }
       return handle(context, params, response);
     };
   }
@@ -166,7 +173,8 @@ if (human.on)
       const tab = await context.ensureTab();
       refreshSecrets(context, process.env.FORMWRIGHT_SECRETS_FILE);
       await human.install(tab.page, context.config?.secrets);
-      return handle(context, params, response);
+      try { return await handle(context, params, response); }
+      finally { for (const line of human.takeNotes(tab.page)) response.addTextResult(line); }
     };
   }
 // A crashed page is replaced by a blank tab with only a console line to say so: the reply states it, so the blank

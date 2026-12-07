@@ -1,0 +1,40 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Shadow autocomplete</title></head>
+<body>
+<!-- A search box built from nested web components, as a real application form drew it: the text box sits in one
+     component's shadow root, the suggestion list in its parent's, and each option's text is slotted in. -->
+<form><div class="field"><x-auto id="title"></x-auto></div></form>
+<script>
+const NAMES = ['Software Developer', 'Software Engineer', 'Senior Software Developer', 'Security Analyst'];
+customElements.define('x-item', class extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<div role="option" aria-selected="false"><slot></slot></div>'; }
+});
+customElements.define('x-input', class extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML =
+    '<div><label for="i">Title</label><input id="i" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="lb" autocomplete="off"></div>'; }
+});
+customElements.define('x-auto', class extends HTMLElement {
+  constructor() {
+    super();
+    const r = this.attachShadow({ mode: 'open' });
+    r.innerHTML = '<div><x-input></x-input><div id="lb" role="listbox" hidden></div></div>';
+    const input = r.querySelector('x-input').shadowRoot.querySelector('input'), lb = r.querySelector('#lb');
+    let t;
+    input.addEventListener('input', () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        const q = input.value.trim().toLowerCase();
+        lb.innerHTML = '';
+        for (const n of NAMES.filter(n => q && n.toLowerCase().includes(q))) {
+          const it = document.createElement('x-item'); it.textContent = n;
+          it.addEventListener('mousedown', e => e.preventDefault());
+          it.addEventListener('click', () => { input.value = n; document.body.dataset.sent = n; lb.hidden = true; input.setAttribute('aria-expanded', 'false'); });
+          lb.append(it);
+        }
+        lb.hidden = !lb.children.length; input.setAttribute('aria-expanded', String(!lb.hidden));
+      }, 200);
+    });
+    input.addEventListener('blur', () => setTimeout(() => { lb.hidden = true; input.setAttribute('aria-expanded', 'false'); }, 150));
+  }
+});
+</script></body></html>

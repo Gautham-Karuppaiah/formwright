@@ -41,7 +41,7 @@ const ITEMS = inPage((el, arg) => {
   // shown to a person: a list kept in the page but hidden (visibility, opacity) until opened is not open
   items = items.filter(D.seen);
   const own = items.length > 0;
-  if (!own) items = [...document.querySelectorAll(D.OPTION)].filter(D.seen);
+  if (!own) items = [...D.deepAll(D.OPTION)].filter(D.seen);
   if (!items.length) items = D.looseItems(el, prior);
   const skip = new Set(own ? [] : before || []);
   // the same text on several options (under different headings): each with its heading, so none is picked blind
@@ -70,7 +70,7 @@ const SCROLL = inPage((el, toTop) => {
     if (box) opts = [...box.querySelectorAll(D.OPTION)].filter(D.seen);
     if (opts.length) break;
   }
-  if (!opts.length) opts = [...document.querySelectorAll(D.OPTION)].filter(D.seen);
+  if (!opts.length) opts = [...D.deepAll(D.OPTION)].filter(D.seen);
   if (!opts.length) return false;
   for (let p = opts[0].parentElement; p && p !== document.body; p = p.parentElement) {
     const st = getComputedStyle(p);
@@ -197,19 +197,21 @@ const STATE = inPage(self => {
   }
   const notes = [...document.querySelectorAll(D.MESSAGE)]
     .filter(e => !mine(e) && D.drawn(e)).map(e => D.bareName(D.labelOf(e) + ' ' + e.innerText).slice(0, 150)).filter(Boolean);
-  const options = [...document.querySelectorAll(D.OPTION)]
+  const options = [...D.deepAll(D.OPTION)]
     .filter(e => !mine(e) && D.seen(e)).map(e => D.bareName(e.innerText).slice(0, 60)).filter(Boolean);
   return { controls, notes: [...new Set(notes)], options: [...new Set(options)] };
 });
 
-// A CSS path from the document to this element, so a locator can point at it (the accessibility tree is read
-// through a locator). Inside a shadow root, or detached: null.
+// A CSS path from the document to this element, through open shadow roots, so a locator can point at it (the
+// accessibility tree is read through a locator). Detached: null.
 function PATH(el) {
   const parts = [];
-  for (let n = el; n !== n.ownerDocument.documentElement; n = n.parentElement) {
-    const p = n.parentElement;
+  for (let n = el; n !== n.ownerDocument.documentElement;) {
+    // a shadow root's top elements count among the root's children; Playwright's CSS steps from the host into them
+    const p = n.parentNode instanceof ShadowRoot ? n.parentNode : n.parentElement;
     if (!p || n.parentNode !== p) return null;
     parts.unshift(`${CSS.escape(n.localName)}:nth-child(${[...p.children].indexOf(n) + 1})`);
+    n = p instanceof ShadowRoot ? p.host : p;
   }
   return [':root', ...parts].join(' > ');
 }
@@ -270,7 +272,7 @@ const REACTION = inPage((e, question) => {
   const loading = [area, e, b, ...lists].some(x => x?.getAttribute('aria-busy') === 'true') ||
     D.pending(e) || !!area && [...area.querySelectorAll('[role=progressbar],progress,[aria-busy=true]')].some(D.seen);
   const shown = root => D.clean(root?.innerText || '');
-  const elements = [...e.ownerDocument.querySelectorAll(`${D.FIELD},${D.OPTION},[role=alert],[role=dialog]`)]
+  const elements = D.deepAll(`${D.FIELD},${D.OPTION},[role=alert],[role=dialog]`, e.ownerDocument)
     .filter(D.seen).map(x => [x.tagName, x.id, D.labelOf(x), x.matches(D.OPTION) ? D.optionText(x) : shown(x)]);
   const value = e.isConnected && e.type !== 'password' && typeof e.value === 'string' ? e.value : null;
   return { signature: JSON.stringify([shown(area), lists.map(shown), elements, b.getAttribute('aria-expanded'),
@@ -1976,7 +1978,7 @@ const PROCS = {
 const OFFERED = inPage((q, [field, p, keptTyped, prior, left]) => {
   const was = prior ? new Set(prior) : null, then = left ? new Set(left) : null;
   const own = field ? D.ownLists(field) : [];
-  return [...document.querySelectorAll(D.OPTION)].filter(D.seen).some(o => {
+  return [...D.deepAll(D.OPTION)].filter(D.seen).some(o => {
     if (!D.same(D.optionName(o), p)) return false;
     if (own.some(l => l.contains(o))) return true;
     if (!q.contains(o)) return !!was && !was.has(o) && (!then || then.has(o));

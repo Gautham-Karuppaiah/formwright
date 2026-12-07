@@ -89,25 +89,32 @@ def actions(stream):
     return [tuple(calls[i]) for i in order], said
 
 
-def _short(v, n=200):
+def _flat(v):
     s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-    s = " ".join(s.split())
-    return s if len(s) <= n else s[:n] + "..."
+    return " ".join(s.split())
+
+
+# Replies that are bulk text the model can fetch again (the applicant's files, a page read, a search, an email body):
+# the record names them and where they are instead of repeating them. Every other reply is a fact and passes whole.
+BULK = {"applicant_context", "workday_read_page", "Grep", "read_email"}
 
 
 def _line(tool, inp, reply):
-    """One action as a line or a few: what was done and what the page or tool said back."""
+    """One action as a line or a few: what was done and what the page or tool said back, nothing cut."""
     err = "### Error" in reply
     what = inp.get("element") or inp.get("ref") or inp.get("target") or ""
     if tool == "formwright_fill":
         res = reply.split("### Result", 1)[-1].strip().splitlines()
         rows = [r for r in res[1:] if r.strip()] if res else []
         return "fill:\n" + "\n".join(f"    {r}" for r in rows) if rows and not err else \
-            f"fill {_short([(f.get('name'), f.get('value')) for f in inp.get('fields', [])])}: {_short(reply, 300)}"
+            f"fill {_flat([(f.get('name'), f.get('value')) for f in inp.get('fields', [])])}: {_flat(reply)}"
+    if tool in BULK:
+        return (f"{tool} {_flat(inp)} -> reply of {len(reply)} characters left out of this list: call {tool} again, "
+                f"or search the full log for \"--- {tool}\"")
     if tool == "browser_fill_form":
-        body = ", ".join(f"{f.get('name')} = {_short(f.get('value'), 80)!s}" for f in inp.get("fields", []))
+        body = ", ".join(f"{f.get('name')} = {_flat(f.get('value'))}" for f in inp.get("fields", []))
     elif tool == "browser_type":
-        body = f"typed {_short(inp.get('text'), 120)!r} into {what}"
+        body = f"typed {inp.get('text')!r} into {what}"
     elif tool == "browser_select_option":
         body = f"chose {inp.get('values')} in {what}"
     elif tool == "browser_click":
@@ -121,10 +128,10 @@ def _line(tool, inp, reply):
     elif tool in ("browser_snapshot", "browser_take_screenshot", "browser_find", "browser_wait_for", "browser_console_messages"):
         return None                                   # reads only: the page itself shows the same now
     else:
-        body = f"{tool} {_short(inp, 160)}"
+        body = f"{tool} {_flat(inp)}"
         if not err:
-            body += f" -> {_short(reply, 200)}"
-    return f"{tool.replace('browser_', '')}: {body}" + (f"  [FAILED: {_short(reply.split('### Error', 1)[1], 160)}]" if err else "")
+            body += f" -> {_flat(reply)}"
+    return f"{tool.replace('browser_', '')}: {body}" + (f"  [FAILED: {_flat(reply.split('### Error', 1)[1])}]" if err else "")
 
 
 def record(streams):
@@ -163,9 +170,9 @@ def note(streams, log_path):
             f"to repeat them. Inspect the current page. Reconcile saved rows and delivery before repeating Add, Save "
             f"or Submit; an uncertain send must never be repeated. Every action it took, oldest first, with what the tools said "
             f"back:\n" + "\n".join(f"- {ln}" for ln in lines) +
-            ("\nIts last words: " + " / ".join(_short(w, 300) for w in said) if said else "") +
-            f"\nIts full log (every call and reply) is the file {log_path}: search it with Grep only if you need something "
-            f"this list doesn't show.")
+            ("\nIts last words: " + " / ".join(_flat(w) for w in said) if said else "") +
+            f"\nIts full log (every call and reply, page snapshots included) is the file {log_path}; search it with Grep. "
+            f"Every reply above is whole except the bulk replies marked \"left out of this list\".")
 
 
 if __name__ == "__main__":

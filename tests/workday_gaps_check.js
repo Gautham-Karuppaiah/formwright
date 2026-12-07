@@ -61,6 +61,22 @@ const human = require('../formwright/pwmcp/human');
     const unchanged = await workday.run(page, {action: 'fill', answers: {'Source': 'Career site'}});
     assert.equal(unchanged.fields['information:source--source'].status, 'filled');
   });
+  await page.setContent(`<div data-automation-id="applyFlowMyExpPage"><div data-fkit-id="education--school">
+    <label for="school">School</label><input id="school" data-uxi-widget-type="selectinput" data-uxi-multiselect-id="school-widget">
+    <div data-associated-widget="school-widget" data-uxi-prompt-type="singleslect"><div data-uxi-widget-type="multiselectlist" hidden><div role="listbox" style="height:100px;overflow:auto"></div></div></div></div></div>
+    <script>
+    (() => { const input = document.querySelector('input'), popup = document.querySelector('[data-uxi-widget-type=multiselectlist]'), grid = popup.firstElementChild;
+    document.body.dataset.opens = '0'; document.body.dataset.wheels = '0';
+    grid.addEventListener('wheel', () => document.body.dataset.wheels++);
+    input.onclick = () => { document.body.dataset.opens++; popup.hidden = false; grid.innerHTML = '<div style="height:50000px"></div>'; };
+    input.onkeydown = e => { if (e.key === 'Enter') grid.innerHTML = '<div data-automation-id="multiSelectMessageContainer">No matches</div>'; if (e.key === 'Tab') popup.hidden = true; }; })();
+    </script>`);
+  await human.withTimeScale(0.1, async () => {
+    const result = await workday.run(page, {action: 'fill', answers: {School: 'Missing University'}});
+    assert.match(result.fields['experience:education--school'].reason, /search found no entry.*shorter or different words/i);
+    assert.equal(await page.locator('body').getAttribute('data-opens'), '1');
+    assert.equal(await page.locator('body').getAttribute('data-wheels'), '0');
+  });
   await browser.close();
   fs.rmSync(dir, {recursive: true, force: true});
 })().catch(e => { console.error(e); process.exit(1); });

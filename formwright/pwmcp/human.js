@@ -230,6 +230,8 @@ async function install(page, secrets = {}) {
 module.exports = {
   on: process.env.FORMWRIGHT_HUMAN_INPUT !== '0',
   install,
+  pause,
+  withStopSignal: (signal, fn) => scope.run({...scope.getStore(), ctl: {get stopped() { return signal?.aborted; }}, timeScale: scope.getStore()?.timeScale ?? Number(process.env.PRACTICE_SPEED || 1)}, fn),
   nativeFill: (el, value, options) => { check(); return (fills.get(Object.getPrototypeOf(el)) || el.fill).call(el, value, opts(options)); },
   runField: (ctl, end, fn) => scope.run({ ctl, end }, fn),
   withTimeScale: (timeScale, fn) => scope.run({ ...scope.getStore(), timeScale }, fn),

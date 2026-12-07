@@ -4,6 +4,7 @@
 // acts on a snapshot ref resolves it through Tab.targetLocators; the key tools type into whatever has focus;
 // formwright_fill makes the same check itself (it also finds fields by label, past this path).
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { MCP_ACTION_MS } = require('./tool_limit');
 const { inPage } = require('./page');
 
 const WHY = 'this box stays hidden or outside the window even scrolled into view, where no person can see or reach it; nothing was typed into it';
@@ -22,7 +23,9 @@ const UNREACHABLE = inPage(function (e) {
 // After scrolling it into view: whether a person could not reach this element.
 async function unreachable(handle) {
   if (process.env.FORMWRIGHT_REACH === '0' || !handle) return false;
-  await handle.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+  const before = await handle.evaluate(UNREACHABLE).catch(() => '');
+  if (before !== 'outside') return before === 'hidden';
+  await handle.scrollIntoViewIfNeeded({ timeout: MCP_ACTION_MS }).catch(() => {});
   return !!await handle.evaluate(UNREACHABLE).catch(() => '');
 }
 
@@ -37,7 +40,7 @@ function install(Tab) {
     const got = await resolve.call(this, params);
     if (acting.getStore())
       for (const [i, g] of got.entries())
-        if (await unreachable(await g.locator.elementHandle({ timeout: 1000 }).catch(() => null)))
+        if (await unreachable(await g.locator.elementHandle({ timeout: MCP_ACTION_MS }).catch(() => null)))
           refuse(params[i]?.element);
     return got;
   };

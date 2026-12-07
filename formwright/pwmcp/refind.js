@@ -9,6 +9,7 @@
 // gone, the page is read again and the one element with the same identity is used instead, and the reply says so.
 // Never a guess: when none or several match, the call fails and says which.
 const { inPage, same, bareName } = require('./page');
+const { MCP_ACTION_MS } = require('./tool_limit');
 
 const frameOf = ref => (/^(f\d+)e/.exec(ref) || [, ''])[1];
 
@@ -48,8 +49,9 @@ function differences(a, b) {
 
 const shown = s => `${s.role}${s.name ? ` "${s.name}"` : ''}${s.under ? ` under the heading "${s.under}"` : ''}`;
 
-const snapshot = async page => walk(await page.ariaSnapshotJSON({ mode: 'ai' }));
+const snapshot = async (page, timeout = MCP_ACTION_MS) => walk(await page.ariaSnapshotJSON({ mode: 'ai', timeout }));
 const OWN_VALUE = inPage(e => D.ownValue(e));
+const LIVE_VALUE = inPage(e => e.isConnected ? D.ownValue(e) : null);
 // the ref the snapshot engine keeps on the element it last showed
 const refOf = h => h.evaluate(e => e._ariaRef?.ref ?? null);
 
@@ -62,16 +64,17 @@ async function identityOf(page, h) {
   return identity(node, await h.evaluate(OWN_VALUE).catch(() => ''));
 }
 
-// The elements on the page now with identity id's role and name in id's frame, under any heading: each with its
-// identity and handle. `stale`: an element of that role left the page between reading the snapshot and reaching it
-// (the page is still redrawing), so the answer may be incomplete.
-async function lookup(page, id) {
+// The elements on the page now with identity id's role and name in id's frame, under any heading.
+async function lookup(page, id, timeout = MCP_ACTION_MS) {
   const out = [];
-  out.stale = false;
-  for (const n of (await snapshot(page)).filter(n => n.role === id.role && n.frame === id.frame)) {
-    const h = await page.getByRef(n.ref).elementHandle({ timeout: 1000 }).catch(() => null);
-    if (!h) { out.stale = true; continue; }
-    const got = identity(n, await h.evaluate(OWN_VALUE).catch(() => ''));
+  // Read all the matching handles from the current snapshot. Frame.$ queries once, so vanished refs don't wait.
+  const nodes = (await snapshot(page, timeout)).filter(n => n.role === id.role && n.frame === id.frame);
+  for (const n of nodes) {
+    const h = await page.$(`aria-ref=${n.ref}`).catch(() => null);
+    if (!h) continue;
+    const value = await h.evaluate(LIVE_VALUE).catch(() => null);
+    if (value == null) continue;
+    const got = identity(n, value);
     if (same(got.name, id.name)) out.push({ id: got, h });
   }
   return out;
@@ -111,7 +114,6 @@ function install(Tab) {
         // a redraw may still be under way: look twice
         let found = await candidates(this, was);
         if (!found.length) {
-          await new Promise(r => setTimeout(r, 500));
           found = await candidates(this, was);
         }
         if (found.length !== 1)

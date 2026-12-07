@@ -7,6 +7,7 @@
 //   NOTES(refs)             -> {ref: [note, ...]} for the refs asked about (the snapshot's notes)
 //   NOTES(element, role)    -> that element's facts, as data (formwright_fill)
 const { inPage } = require('./page');
+const { MCP_ACTION_MS } = require('./tool_limit');
 const NOTES = inPage(function (a, b) {
   const byId = (el, id) => el.getRootNode().getElementById?.(id) || document.getElementById(id);
   const textOf = (el, ids) => D.clean((ids || '').split(/\s+/).filter(Boolean).map(id => byId(el, id)?.innerText || '').join(' '));
@@ -180,7 +181,9 @@ async function addNotes(page, text) {
   const notes = {};
   await Promise.all(page.frames().map(async f => {
     try {
-      const got = await Promise.race([f.evaluate(NOTES, refs), new Promise(r => setTimeout(() => r({}), 2000))]);
+      let timer;
+      const got = await Promise.race([f.evaluate(NOTES, refs), new Promise(r => { timer = setTimeout(() => r({}), MCP_ACTION_MS); })])
+        .finally(() => clearTimeout(timer));
       Object.assign(notes, got);
     } catch {}
   }));

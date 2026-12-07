@@ -1,107 +1,168 @@
-// Read-only observations. Values and page text leave this process only as salted hashes.
+// Read the DOM directly. The disk journal contains salted hashes, never field labels or values.
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { MCP_ACTION_MS } = require('./tool_limit');
 const { inPage } = require('./page');
 
-const inspect = inPage(function inspect(root, targetOnly) {
-  const doc = root?.ownerDocument || document;
-  const target = root?.nodeType === 1 ? root : null;
-  const visible = D.drawn;
-  const popup = e => !!e.closest(D.LIST);
+const inspect = inPage(function inspect() {
+  // An iframe can have its own origin, and a document can have its own open shadow roots.
+  const roots = [document];
+  for (const root of roots)
+    for (const e of root.querySelectorAll('*'))
+      if (e.shadowRoot) roots.push(e.shadowRoot);
+  const find = selector => roots.flatMap(root => [...root.querySelectorAll(selector)]);
+  const drawn = selector => find(selector).filter(D.drawn);
+  const outsideList = e => !e.closest(D.LIST);
   const path = e => {
     const parts = [];
-    for (; e && e !== doc.body; e = e.parentElement) {
-      const siblings = e.parentElement ? [...e.parentElement.children].filter(s => s.tagName === e.tagName) : [e];
+    for (; e; e = e.parentElement || e.getRootNode().host) {
+      const siblings = [...e.parentNode.children].filter(s => s.tagName === e.tagName);
       parts.push(`${e.tagName}:${siblings.indexOf(e)}`);
+      if (e.parentNode.host) parts.push('#shadow');
     }
     return parts.reverse().join('/');
   };
-  const label = D.labelOf;
-  // keyed by place as well as name: these keys only tell whether the page moved between calls, never find an element
-  const key = e => JSON.stringify([path(e), e.tagName, e.getAttribute('role'), e.getAttribute('name'), label(e)]);
-  const query = e => e.type === 'search' || e.matches('[role=combobox],[aria-autocomplete]') ||
-    !!e.closest('[role=combobox]') || popup(e);
-  const allElements = [...doc.querySelectorAll(D.FIELD)].filter(e => visible(e) && !popup(e) && !e.matches(D.LIST));
-  const elements = allElements.slice(0, 250);
-  let owner = target;
-  if (owner?.matches('label') && owner.control) owner = owner.control;
-  const panel = owner?.closest(D.LIST);
-  if (panel?.id) owner = elements.find(e => (e.getAttribute('aria-controls') || '').split(/\s+/).includes(panel.id)) || owner;
-  if (owner && !elements.includes(owner)) owner = owner.closest('[role=combobox]') || owner.querySelector?.('input,select,textarea') || owner;
-  const identified = elements.includes(owner) ? key(owner) : null;
-  if (targetOnly) return identified;
+  const key = e => [path(e), e.getAttribute('type'), e.getAttribute('name')];
+  const fieldsInDom = find(D.FIELD).filter(e => !e.matches(D.LIST));
+  const visible = new Set(fieldsInDom.filter(D.drawn));
+  const elements = fieldsInDom.filter(e => visible.has(e) || e.type === 'file' || [...(e.labels || [])].some(D.drawn));
   const fields = elements.map(e => {
-    const kind = e.getAttribute('role') || e.type || e.tagName.toLowerCase();
     let value = null;
-    if (e.matches('select')) value = [...e.selectedOptions].map(o => o.value).join('\0');
-    else if (D.isChoice(e)) value = String(D.checked(e));
+    if (e.matches('select')) value = [...e.selectedOptions].map(o => o.value);
+    else if (D.isChoice(e)) value = D.checked(e);
+    else if (D.popupButton(e)) value = D.ownValue(e);
+    else if ('value' in e) value = e.value;
+    else if (e.isContentEditable) value = e.textContent;
     else if (e.matches('[role=slider],[role=spinbutton]')) value = e.getAttribute('aria-valuenow');
-    else if (e.matches('[type=range]')) value = e.value;
-    else if (D.popupButton(e) && e.getAttribute('aria-expanded') === 'false' && e !== doc.activeElement) value = e.textContent.trim();
-    // a box that is not a search holds what was typed, focused or not: typing key by key changes it each press
-    else if (!query(e) && 'value' in e) value = e.value;
-    else if (!query(e) && e.isContentEditable) value = e.textContent;
-    const display = D.popupButton(e) ? e.textContent.trim() : null;
-    const invalid = e.getAttribute('aria-invalid') === 'true' || (e.validity && !e.validity.valid);
-    return { key: key(e), kind, value, display, invalid: !!invalid, nonempty: value !== null && value !== '' };
+    return { key: key(e), label: D.bareName(D.labelOf(e) || e.getAttribute('placeholder')), value };
   });
-  const headings = [...doc.querySelectorAll('h1,h2,h3,legend,[role=heading]')].filter(e => visible(e) && !popup(e))
-    .map(e => e.textContent).join('\0');
-  const choiceElements = [...doc.querySelectorAll(D.OPTION)].filter(visible);
-  const choices = choiceElements.slice(0, 250).map(e => e.textContent).sort();
-  const recordElements = [...doc.querySelectorAll(D.RECORD)]
-    .filter(e => visible(e) && !popup(e));
-  const records = recordElements.slice(0, 250).map(e => e.textContent.trim());
-  const structure = elements.filter(e => !query(e)).map(key);
-  return { scope: [doc.location.origin, doc.location.pathname, headings, structure], fields, target: identified,
-    view: choices, records, choices: choices.length,
-    complete: allElements.length <= 250 && choiceElements.length <= 250 && recordElements.length <= 250 };
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  const headings = drawn(D.HEADING).filter(outsideList).map(e => e.textContent);
+  const choices = drawn(D.OPTION).map(e => e.textContent).sort();
+  const records = drawn(D.RECORD).filter(outsideList).map(e => e.textContent.trim());
+  return {
+    scope: [document.location.origin, document.location.pathname, headings, [...visible].filter(outsideList).map(key)],
+    fields, focus: document.hasFocus() && elements.includes(active) ? key(active) : null, view: choices, records,
+  };
 });
 
-function hashObservation(raw, salt, frame) {
-  const hash = value => crypto.createHmac('sha256', salt).update(JSON.stringify(value)).digest('hex').slice(0, 24);
-  return { scope: hash(raw.scope), view: hash(raw.view), records: hash(raw.records), choices: raw.choices, complete: raw.complete,
-    fields: raw.fields.map(f => ({ key: hash([frame, f.key]),
-      value: f.value === null ? null : hash(f.value),
-      display: f.display === null ? null : hash(f.display), invalid: f.invalid, nonempty: f.nonempty })) };
+const frameIds = new WeakMap();
+let nextFrameId = 0;
+
+function digest(salt, value) {
+  return crypto.createHmac('sha256', salt).update(JSON.stringify(value)).digest('hex').slice(0, 24);
 }
 
-async function observe(context, params, salt) {
-  try {
-    const tab = context.currentTab();
-    if (!tab || tab.page.isClosed() || tab.modalStates().length) return null;
-    const targets = params.fields || (params.target ? [params] : []);
-    const keys = [];
-    const framePath = frame => {
-      const parts = [];
-      for (let parent; (parent = frame.parentFrame()); frame = parent)
-        parts.unshift(parent.childFrames().indexOf(frame));
-      return parts;
-    };
-    const hash = value => crypto.createHmac('sha256', salt).update(JSON.stringify(value)).digest('hex').slice(0, 24);
-    for (const field of targets) {
-      try {
-        const { locator } = await tab.targetLocator({ target: field.target });
-        const element = await locator.elementHandle({ timeout: 1000 });
-        try {
-          const frame = await element.ownerFrame();
-          const key = await locator.evaluate(inspect, true);
-          keys.push(key ? hash([framePath(frame), key]) : null);
-        } finally { await element.dispose(); }
-      } catch { keys.push(null); }
+async function observe(context, salt) {
+  const tab = context.currentTab();
+  if (!tab || tab.page.isClosed() || tab.modalStates().length) return null;
+  const frames = tab.page.frames();
+  // Optional evidence shares MCP's action limit. A missing frame cannot discard the other frames' readings.
+  const hash = value => digest(salt, value);
+  const observations = await Promise.all(frames.map(async frame => {
+    if (!frameIds.has(frame)) frameIds.set(frame, ++nextFrameId);
+    const id = frameIds.get(frame);
+    let timer;
+    try {
+      const raw = await Promise.race([frame.evaluate(inspect), new Promise(resolve => {
+        timer = setTimeout(resolve, MCP_ACTION_MS, null);
+      })]);
+      if (!raw) return null;
+      const fieldKey = key => hash([id, key]);
+      return {
+        id, scope: hash(raw.scope), view: hash(raw.view), records: hash(raw.records), choices: raw.view.length,
+        focus: raw.focus && fieldKey(raw.focus),
+        fields: raw.fields.map(f => ({
+          key: fieldKey(f.key), value: f.value === null ? null : hash(f.value), label: f.label,
+        })),
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
-    const frames = tab.page.frames();
-    if (frames.length > 20) return null;
-    const observations = await Promise.all(frames.map(async frame => hashObservation(await frame.evaluate(inspect), salt, framePath(frame))));
-    return { scope: hash(observations.map(o => o.scope)), view: hash(observations.map(o => o.view)),
-      records: hash(observations.map(o => o.records)),
-      complete: observations.every(o => o.complete),
-      choices: observations.reduce((n, o) => n + o.choices, 0), fields: observations.flatMap(o => o.fields), targets: keys };
-  } catch { return null; }
+  }));
+  const readable = observations.filter(Boolean);
+  return {
+    scope: hash(observations.map(o => o && [o.id, o.scope])),
+    view: hash(observations.map(o => o?.view)),
+    records: hash(observations.map(o => o?.records)),
+    complete: readable.length === frames.length && tab.page.frames().every(f => frames.includes(f)),
+    choices: readable.reduce((n, o) => n + o.choices, 0),
+    fields: readable.flatMap(o => o.fields),
+    focus: readable.findLast(o => o.focus)?.focus,
+  };
 }
 
-function record(path, event) {
-  fs.appendFileSync(path, JSON.stringify({ id: crypto.randomUUID(), ...event }) + '\n', { mode: 0o600 });
+function journalReading(reading) {
+  if (!reading) return null;
+  const { fields, focus, ...page } = reading;
+  return { ...page, fields: fields.map(({ key, value }) => ({ key, value })) };
 }
 
-module.exports = { observe, record };
+const inputNames = {
+  browser_press_key: ['Key press', 'Key presses'],
+  browser_type: ['Typing', 'Typing'],
+  browser_click: ['Click', 'Clicks'],
+  browser_navigate: ['Navigation', 'Navigation'],
+  browser_mouse_click_xy: ['Coordinate click', 'Coordinate clicks'],
+  browser_fill_form: ['Form fill', 'Form fills'],
+  formwright_fill: ['Formwright fill', 'Formwright fills'],
+  browser_select_option: ['Option selection', 'Option selections'],
+};
+const inputName = (tool, plural = false) =>
+  inputNames[tool]?.[Number(plural)] || tool.replaceAll('_', ' ');
+
+const runs = new WeakMap();
+
+function finish(context, path, controller, { tool, params, before, after, errors, errorKind, outcomes, mutation, observation_ms }) {
+  const { stall_salt: salt, generation } = controller;
+  const hash = value => digest(salt, value);
+  let run = runs.get(context);
+  if (run?.salt !== salt) {
+    run = { salt, failures: new Map(), effects: new Map() };
+    runs.set(context, run);
+  }
+  const previous = new Map(before?.fields.map(f => [f.key, f.value]));
+  const changed = (after?.fields || []).filter(f => f.value != null && previous.get(f.key) != null &&
+    previous.get(f.key) !== f.value);
+  const moved = before?.complete && after?.complete &&
+    (before.scope !== after.scope || before.view !== after.view || before.records !== after.records);
+  if (mutation && (changed.length || moved)) {
+    const effects = run.effects.get(tool) || new Set();
+    for (const field of changed) effects.add(field.label || 'a field');
+    if (!changed.length && !effects.size) effects.add('the page');
+    if (effects.size > 1) effects.delete('the page');
+    run.effects.set(tool, effects);
+  }
+
+  const error = errors.length > 0;
+  // Keep the target distinct from the answer. The error's call log contains changing values and dispatch details.
+  const target = params.target ?? params.fields?.map(f => f.target) ?? params.url ??
+    (params.x !== undefined ? [params.x, params.y] : before?.focus);
+  let fact;
+  if (mutation && error && target != null) {
+    const reason = errorKind || errors.map(e => String(e).split(/\n\s*Call log:/, 1)[0].trim());
+    const signature = hash([tool, before?.scope ?? after?.scope, target, reason]);
+    const count = (run.failures.get(signature) || 0) + 1;
+    run.failures.set(signature, count);
+    // One retry is the first evidence that this exact failure recurred.
+    if (count >= 2) {
+      const ref = typeof params.target === 'string' && /^(f\d+)?e\d+$/.test(params.target) ? params.target : null;
+      const described = ref && params.element ? `“${params.element.replace(/\s+/g, ' ').trim()}” (ref ${ref})` :
+        ref ? `ref ${ref}` : 'the same target';
+      const effects = [...run.effects].map(([name, fields]) => `${inputName(name, true).toLowerCase()} changed ${[...fields].join(', ')}`);
+      fact = `${inputName(tool)} on ${described} failed with the same error ${count === 2 ? 'twice' : `${count} times`}. ` +
+        (effects.length ? `In this run, ${effects.join(' and ')}.` : 'No input changes have been observed in this run.');
+    }
+  }
+  fs.appendFileSync(path, JSON.stringify({
+    id: crypto.randomUUID(), tool, generation, mutation, error, observation_ms, outcomes,
+    action: mutation ? hash([tool, params]) : null,
+    before: journalReading(before), after: journalReading(after), changed: changed.map(f => f.key),
+  }) + '\n', { mode: 0o600 });
+  return fact;
+}
+
+module.exports = { observe, finish };

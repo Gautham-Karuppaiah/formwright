@@ -356,15 +356,15 @@ class Fill(unittest.TestCase):
         self.assertEqual(f.get("tr_pin"), "12", reply)
         self.assertFalse(self.line(reply, "Preferred city").startswith("ok") and f.get("tr_pref") != "Chennai", reply)
 
-    def test_T5_a_field_past_its_time_stops_acting(self):
+    def test_T5_a_tool_call_limit_stops_further_actions(self):
         """A slow slider that runs out of time: after the reply, a radio the model clicks keeps its choice (no arrow
         keys still being pressed)."""
         f, reply = self.trap(
             lambda s: [{"target": ref(s, "slider", "Distance you can travel"), "name": "Distance", "value": "500"}],
-            env={"FORMWRIGHT_FILL_FIELD_MS": "1500"},
+            env={"TOOL_LIMIT_MS": "1500"},
             after=[("browser_click", lambda s: {"target": ref(s, "radio", "Afternoon"), "element": "Afternoon"}),
                    ("browser_wait_for", {"time": 3})])
-        self.assertRegex(reply, r"TIMEOUT|time budget exhausted")
+        self.assertRegex(reply, r"per-call time limit|Time ran out")
         self.assertEqual(f.get("tr_slot"), "Afternoon", reply)
 
     def test_T6_options_of_another_list_are_not_this_fields(self):

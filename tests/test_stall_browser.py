@@ -1,4 +1,4 @@
-"""Actual MCP observations, hook output and browser handover on a local fixture; no models."""
+"""Browser tool replies, field readbacks and session changes without model calls."""
 import asyncio
 import concurrent.futures
 import json
@@ -17,13 +17,13 @@ from tests.stall_support import Fixture
 
 @unittest.skipUnless(os.environ.get("FORMWRIGHT_BROWSER_TESTS") == "1", "needs FORMWRIGHT_BROWSER_TESTS=1")
 class StallBrowser(unittest.TestCase):
-    def test_actual_mcp_hooks_warn_split_handover_and_submit_once(self):
+    def test_actual_mcp_splits_recovers_and_submits_once(self):
         self.exercise()
 
     def test_embedded_form_has_distinct_observed_fields_and_recovers(self):
         self.exercise(embedded=True)
 
-    def test_twenty_verified_table_reorders_do_not_trigger_a_warning(self):
+    def test_twenty_verified_table_reorders_do_not_request_recovery(self):
         fixture = Fixture()
         self.addCleanup(fixture.close)
         with tempfile.TemporaryDirectory() as tmp:
@@ -54,7 +54,7 @@ class StallBrowser(unittest.TestCase):
                         self.assertFalse(response.is_error)
                         self.assertIsNone(stall.poll(path,journal))
             asyncio.run(run())
-            self.assertFalse(json.loads(path.read_text()).get('route'))
+            self.assertFalse(json.loads(path.read_text()).get('model_loop'))
             events=[json.loads(line) for line in journal.read_text().splitlines()]
             self.assertEqual(len({e['after']['records'] for e in events if e.get('after')}),21)
 
@@ -89,8 +89,74 @@ class StallBrowser(unittest.TestCase):
                         self.assertFalse(response.is_error)
                         self.assertIsNone(stall.poll(path,journal))
             asyncio.run(run())
-            self.assertFalse(json.loads(path.read_text()).get('route'))
+            self.assertFalse(json.loads(path.read_text()).get('model_loop'))
+            state = json.loads(path.read_text())
+            self.assertEqual(state['stall']['value_changes']['browser_press_key'], len('Synthetic Applicant'))
             self.assertNotIn('Synthetic', journal.read_text())
+
+    def test_cross_origin_frame_tracks_keyboard_and_coordinate_input_without_refs(self):
+        fixture = Fixture()
+        self.addCleanup(fixture.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, journal = root / "control.json", root / "progress.jsonl"
+            journal.touch()
+            control.update(path, model="haiku", generation=1, stall_mode="warn", stall_salt=secrets.token_hex(32))
+            with sessions.browser(root, headless=True) as (endpoint, context):
+                argv = pwmcp.command("--browser", "chrome", "--cdp-endpoint", endpoint, "--caps", "vision")
+
+                async def script(commands, *, navigate=False):
+                    from mcp import ClientSession
+                    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+                    params = StdioServerParameters(command=argv[0], args=argv[1:], cwd=tmp,
+                        env={**os.environ, "FORMWRIGHT_SESSION_CONTROL": str(path),
+                             "FORMWRIGHT_PROGRESS_FILE": str(journal)})
+                    async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
+                        await client.initialize()
+                        if navigate:
+                            url = fixture.url().replace('/?', '/embedded-typing?')
+                            await client.call_tool("browser_navigate", {"url": url})
+                            return
+                        for args in commands:
+                            response = await client.call_tool("browser_mouse_click_xy", args)
+                            self.assertFalse(response.is_error, self.text(response))
+                        for key in "Ab":
+                            response = await client.call_tool("browser_press_key", {"key": key})
+                            self.assertFalse(response.is_error, self.text(response))
+                        stale = {"target": "f999e999999", "element": "Full name", "text": "Unused"}
+                        first = await client.call_tool("browser_type", stale)
+                        other = await client.call_tool("browser_type", {**stale, "target": "f999e999998"})
+                        second = await client.call_tool("browser_type", stale)
+                        self.assertTrue(first.is_error and other.is_error and second.is_error)
+                        self.assertNotIn("failed with the same error", self.text(first))
+                        self.assertNotIn("failed with the same error", self.text(other))
+                        self.assertIn("failed with the same error twice.", self.text(second))
+                        self.assertIn("key presses changed Full name", self.text(second))
+                        self.assertIn("coordinate clicks changed Contact allowed", self.text(second))
+
+                with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                    pool.submit(asyncio.run, script([], navigate=True)).result()
+                    frame = context.pages[0].frame_locator("iframe")
+                    self.assertNotIn("textbox", frame.locator("body").aria_snapshot())
+                    checkbox = frame.locator('input[type="checkbox"]')
+                    name = frame.locator('input[name="name"]')
+                    coordinates = []
+                    # Toggle the checkbox, then focus the text box using the MCP coordinate tool.
+                    for element in (checkbox, name):
+                        box = element.bounding_box()
+                        coordinates.append({"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2})
+                    pool.submit(asyncio.run, script(coordinates)).result()
+                    self.assertEqual(name.input_value(), "Ab")
+                    self.assertTrue(checkbox.is_checked())
+            self.assertIsNone(stall.poll(path, journal))
+            changes = json.loads(path.read_text())["stall"]["value_changes"]
+            self.assertEqual(changes, {"browser_mouse_click_xy": 1, "browser_press_key": 2})
+            self.assertNotIn("Contact allowed", journal.read_text())
+
+    @staticmethod
+    def text(response):
+        return "\n".join(c.text for c in response.content if c.type == "text")
 
     def exercise(self, embedded=False):
         fixture = Fixture()
@@ -100,8 +166,8 @@ class StallBrowser(unittest.TestCase):
             path, journal = root / "control.json", root / "progress.jsonl"
             journal.touch()
             control.update(path, model="haiku", generation=0, route=None, stall_mode="recover",
-                           progress_file=str(journal), stall_salt=secrets.token_hex(32))
-            warnings, blocked, calls = [], [], []
+                           progress_file=str(journal), stall_salt=secrets.token_hex(32), recovery_model="sonnet")
+            calls = []
             with sessions.browser(root, headless=True) as (endpoint, context):
                 argv = pwmcp.command("--browser", "chrome", "--cdp-endpoint", endpoint,
                                       "--output-dir", str(root / "mcp"))
@@ -110,7 +176,7 @@ class StallBrowser(unittest.TestCase):
 
                 def build(prompt, model, allowance, settings, hook_env):
                     state = json.loads(path.read_text())
-                    control.update(path, model=model, generation=state["generation"] + 1, route=None)
+                    control.update(path, model=model, generation=state["generation"] + 1, route=None, model_loop=None)
                     calls.append(model)
                     return [], {**env, **hook_env, 'FORMWRIGHT_SESSION_GENERATION': str(state['generation'] + 1)}
 
@@ -145,8 +211,6 @@ class StallBrowser(unittest.TestCase):
                                 capture_output=True, env=environment, check=True)
                             if result.stdout:
                                 output = json.loads(result.stdout)
-                                if output.get('hookSpecificOutput'):
-                                    warnings.append(output['hookSpecificOutput']['additionalContext'])
                                 return output.get('continue') is False
                             return False
 
@@ -157,25 +221,29 @@ class StallBrowser(unittest.TestCase):
                                 hook()
                             else:
                                 await tool('browser_snapshot', {})
+                            if len(calls) == 1:
+                                file.write_text(json.dumps({'type': 'assistant', 'message': {'usage': {'input_tokens': 80000}}})+'\n')
+                                self.assertTrue(hook())
+                                return {'state': None, 'usd': .01}
+                            # Use stable targets even when changing categories redraws the buttons.
+                            frame = 'iframe >> internal:control=enter-frame >> ' if embedded else ''
+                            categories = frame + 'button:has-text("Back to categories")'
+                            directories = frame + '[role="option"]:has-text("Directories")'
                             if model == 'haiku':
-                                for number in range(8 if len(calls) == 1 else 12):
-                                    await tool('browser_type', {'target': ref(r'combobox "Filter choices"'),
-                                                              'text': ['Orchid', 'Orchi', 'orchid'][number % 3]})
-                                    if len(calls) == 1 and number == 7:
-                                        file.write_text(json.dumps({'type': 'assistant', 'message': {'usage': {'input_tokens': 80000}}})+'\n')
-                                    if hook():
-                                        if json.loads(path.read_text()).get('route'):
-                                            response = await tool('browser_type', {'target': ref(r'combobox "Filter choices"'), 'text': 'blocked'})
-                                            blocked.append(response.is_error)
-                                            state = json.loads(path.read_text())
-                                            control.update(path, route=None, generation=state['generation'] + 1)
-                                            stale = await tool('browser_type', {'target': ref(r'combobox "Filter choices"'), 'text': 'stale controller'})
-                                            self.assertTrue(stale.is_error)
-                                            control.update(path, route='stall', generation=state['generation'])
-                                        return {'state': None, 'usd': .01}
-                                self.fail('Controller should have split or requested handover')
+                                for number, target in enumerate((categories, directories) * 2):
+                                    response = await tool('browser_click', {'target': target})
+                                    self.assertFalse(response.is_error, self.text(response))
+                                    self.assertEqual(hook(), number == 3, journal.read_text())
+                                # A request to switch models does not pause browser input.
+                                response = await tool('browser_click', {'target': categories})
+                                self.assertFalse(response.is_error, self.text(response))
+                                return {'state': None, 'usd': .01}
+                            # Work proceeds after recovery even when the same cycle happens again.
+                            for target in (directories, categories) * 2:
+                                response = await tool('browser_click', {'target': target})
+                                self.assertFalse(response.is_error, self.text(response))
+                                self.assertFalse(hook())
                             # Fresh MCP client, same browser and values, with no site-specific controller knowledge.
-                            await tool('browser_click', {'target': ref(r'button "Back to categories"')}); hook()
                             await tool('browser_click', {'target': ref(r'option "Community"')}); hook()
                             await tool('browser_click', {'target': ref(r'option "Orchid"')}); hook()
                             await tool('browser_click', {'target': ref(r'button "Next"')}); hook()
@@ -186,16 +254,12 @@ class StallBrowser(unittest.TestCase):
                         return pool.submit(asyncio.run, script()).result()
 
                 def route(result, model):
-                    state = json.loads(path.read_text())
-                    if state.get('route'):
-                        return ('sonnet', '') if model == 'haiku' else (None, 'Stalled after recovery')
-                    return None, ''
+                    return stall.claim_recovery(path, model), ""
 
                 result = sessions.run('Synthetic task', 'haiku', root, 120, .5, 80000, build, drive, route, path)
                 self.assertEqual(result['models'], ['haiku', 'haiku', 'sonnet'])
                 self.assertEqual(result['state'], 'submitted')
-                self.assertEqual(len(warnings), 1)
-                self.assertEqual(blocked, [True])
+                self.assertTrue(json.loads(path.read_text())["recovery_used"])
                 self.assertEqual(len(fixture.sends['manual']), 1)
                 self.assertEqual(fixture.sends['manual'][0]['selected'], 'Orchid')
                 if embedded:

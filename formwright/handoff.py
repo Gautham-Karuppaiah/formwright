@@ -169,20 +169,21 @@ def note(streams, log_path):
 
 
 if __name__ == "__main__":
-    payload = json.load(sys.stdin)
+    json.load(sys.stdin)
     control = {}
     if os.environ.get("FORMWRIGHT_SESSION_CONTROL"):
         control = json.loads(Path(os.environ["FORMWRIGHT_SESSION_CONTROL"]).read_text())
-    warning = None
+    model_loop = None
     if control.get("progress_file"):
         # This file is also an executable hook, outside package import resolution.
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         from formwright.stall import poll
-        warning = poll(os.environ["FORMWRIGHT_SESSION_CONTROL"], control["progress_file"])
+        model_loop = poll(os.environ["FORMWRIGHT_SESSION_CONTROL"], control["progress_file"])
         control = json.loads(Path(os.environ["FORMWRIGHT_SESSION_CONTROL"]).read_text())
     if control.get("route"):
         print(json.dumps({"continue": False, "stopReason": "controller handover requested; stop browser actions now"}))
-    elif warning:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": payload.get("hook_event_name", "PostToolUse"), "additionalContext": warning}}))
-    elif not any(control.get(k) for k in ("send_pending", "approval_pending", "delivery_uncertain", "applicant_pending")) and last_request_tokens(os.environ["FORMWRIGHT_SPLIT_STREAM"]) >= int(os.environ["FORMWRIGHT_SPLIT_TOKENS"]):
-        print(json.dumps({"continue": False, "stopReason": "history limit reached: the run goes on in a new session"}))
+    elif not any(control.get(k) for k in ("send_pending", "approval_pending", "delivery_uncertain", "applicant_pending")):
+        if model_loop:
+            print(json.dumps({"continue": False, "stopReason": "the application continues with the recovery model"}))
+        elif last_request_tokens(os.environ["FORMWRIGHT_SPLIT_STREAM"]) >= int(os.environ["FORMWRIGHT_SPLIT_TOKENS"]):
+            print(json.dumps({"continue": False, "stopReason": "history limit reached: the run goes on in a new session"}))

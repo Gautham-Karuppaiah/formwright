@@ -77,15 +77,17 @@ if (process.env.FORMWRIGHT_BROWSER_TOOL_ALLOWLIST) {
 for (const tool of tools.browserTools) {
   const handle = tool.handle;
   tool.handle = async (context, params, response) => {
-    let observation, controller, failed = false, observationMs = 0;
+    let observation, controller, thrown, errorKind, observationMs = 0;
     try {
       checkSession(process.env.FORMWRIGHT_SESSION_CONTROL, tool.schema.type, process.env.FORMWRIGHT_SESSION_GENERATION);
       refreshSecrets(context, process.env.FORMWRIGHT_SECRETS_FILE);
       if (process.env.FORMWRIGHT_PROGRESS_FILE) {
-        controller = JSON.parse(require('node:fs').readFileSync(process.env.FORMWRIGHT_SESSION_CONTROL, 'utf8'));
-        if (controller.stall_mode !== 'off') {
+        try {
+          controller = JSON.parse(require('node:fs').readFileSync(process.env.FORMWRIGHT_SESSION_CONTROL, 'utf8'));
+        } catch {}
+        if (controller?.stall_salt && controller.stall_mode !== 'off') {
           const start = performance.now();
-          observation = await progress.observe(context, params, controller.stall_salt);
+          observation = await progress.observe(context, controller.stall_salt).catch(() => null);
           observationMs += performance.now() - start;
         }
       }
@@ -96,30 +98,50 @@ for (const tool of tools.browserTools) {
           response.addTextResult(note);
       }
     } catch (e) {
-      failed = true;
+      if (e?.code === 'INPUT_TIMEOUT')
+        errorKind = e.message.split('. ', 1)[0].replace(/ \(\d+ of \d+ characters completed\)$/, '');
       const secrets = Object.entries(context.config?.secrets ?? {}).filter(([, v]) => v);
-      if (!secrets.length)
-        throw e;
+      if (!secrets.length && e?.code !== 'INPUT_TIMEOUT') {
+        thrown = e instanceof Error ? e : new Error(String(e));
+        throw thrown;
+      }
       const esc = v => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       let text = e instanceof Error ? e.message : String(e);
-      for (const [name, v] of secrets)
-        for (const form of new Set([v, esc(v), JSON.stringify(v).slice(1, -1)]))
+      const omitted = [];
+      for (const [name, v] of secrets) {
+        const forms = new Set([v, esc(v), JSON.stringify(v).slice(1, -1)]);
+        if (e?.code === 'INPUT_TIMEOUT' && [...forms].some(form => e.cause?.message?.includes(form)))
+          omitted.push(`<secret>${name}</secret>`);
+        for (const form of forms)
           text = text.replaceAll(form, `<secret>${name}</secret>`);
-      const err = new Error(text);
-      err.name = e?.name || 'Error';
-      throw err;
+      }
+      if (e?.code === 'INPUT_TIMEOUT')
+        return response.addError(text + (omitted.length ? ` Protected values omitted: ${omitted.join(', ')}.` : ''));
+      thrown = new Error(text);
+      thrown.name = e?.name || 'Error';
+      throw thrown;
     } finally {
-      if (controller?.stall_mode !== 'off' && controller?.stall_salt) {
-        const start = performance.now();
-        const after = await progress.observe(context, {}, controller.stall_salt);
-        observationMs += performance.now() - start;
-        progress.record(process.env.FORMWRIGHT_PROGRESS_FILE, {
-          tool: tool.schema.name, generation: controller.generation,
-          mutation: !['readOnly', 'assertion'].includes(tool.schema.type) && tool.schema.name !== 'browser_wait_for',
-          before: observation, after, error: failed || !!response._errors?.length,
-          observation_ms: Math.round(observationMs * 100) / 100,
-          outcomes: (response.formwrightOutcomes || []).map((status, i) => ({ key: observation?.targets[i], status })),
-        });
+      if (controller?.stall_salt && controller.stall_mode !== 'off') {
+        try {
+          const start = performance.now();
+          const after = await progress.observe(context, controller.stall_salt).catch(() => null);
+          observationMs += performance.now() - start;
+          let fact = progress.finish(context, process.env.FORMWRIGHT_PROGRESS_FILE, controller, {
+            tool: tool.schema.name, params,
+            mutation: !['readOnly', 'assertion'].includes(tool.schema.type) && tool.schema.name !== 'browser_wait_for',
+            before: observation, after, errors: thrown ? [thrown.message] : response._errors || [], errorKind,
+            observation_ms: Math.round(observationMs * 100) / 100,
+            outcomes: response.formwrightOutcomes || [],
+          });
+          if (fact) {
+            for (const [name, value] of Object.entries(context.config?.secrets ?? {}))
+              if (value) fact = fact.replaceAll(value, `<secret>${name}</secret>`);
+            if (thrown) thrown.message += '\n' + fact;
+            else response.addError(fact);
+          }
+        } catch (e) {
+          process.stderr.write(`Progress observation could not be recorded: ${e.code || e.name}\n`);
+        }
       }
     }
   };

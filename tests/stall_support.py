@@ -28,7 +28,13 @@ class Fixture:
                       function move(){let i=records.indexOf(20);if(i>0){[records[i-1],records[i]]=[records[i],records[i-1]];render();}}
                       render();</script>''')
                 elif urlsplit(self.path).path == '/typing':
-                    self.wfile.write(b'<h1>About you</h1><label>Full name <input name="name"></label>')
+                    hidden = ' aria-hidden="true"' if urlsplit(self.path).query == 'hidden' else ''
+                    self.wfile.write((f'<h1>About you</h1><div{hidden}><label>Full name <input name="name"></label>'
+                                      '<label>Contact allowed <input type="checkbox"></label></div>').encode())
+                elif urlsplit(self.path).path == '/embedded-typing':
+                    frame = f'http://localhost:{fixture.server.server_port}/typing?hidden'
+                    self.wfile.write((f'<iframe style="width:900px;height:700px" '
+                                      f'src="{frame}"></iframe>').encode())
                 elif urlsplit(self.path).path == '/embedded':
                     self.wfile.write(('<h1>Embedded form</h1><iframe style="width:900px;height:700px" src="/?' +
                                       urlsplit(self.path).query + '"></iframe>').encode())

@@ -1,6 +1,7 @@
 // Embedded frames the snapshot cannot read (a frame inside a closed shadow root never reaches the accessibility
 // tree): the browser still lists every frame, so each one drawn on screen without a snapshot line is named after the
 // snapshot, with its place in the snapshot's own box style (viewport CSS pixels), so the model knows to look.
+const { MCP_ACTION_MS } = require('./tool_limit');
 const MIN = 16;   // smaller frames are tracking pixels, not something a person sees
 
 // The frame's element sits in a closed shadow root (at any depth of open ones): the snapshot never walks into it.
@@ -42,10 +43,13 @@ function install(Tab) {
   const capture = Tab.prototype.captureSnapshot;
   Tab.prototype.captureSnapshot = async function (...args) {
     const snap = await capture.apply(this, args);
-    if (snap?.ariaSnapshot) snap.ariaSnapshot = await Promise.race([
-      unreadFrames(this.page, snap.ariaSnapshot),
-      new Promise(r => setTimeout(() => r(snap.ariaSnapshot), 2000)),
-    ]).catch(() => snap.ariaSnapshot);
+    if (snap?.ariaSnapshot) {
+      let timer;
+      snap.ariaSnapshot = await Promise.race([
+        unreadFrames(this.page, snap.ariaSnapshot),
+        new Promise(r => { timer = setTimeout(() => r(snap.ariaSnapshot), MCP_ACTION_MS); }),
+      ]).catch(() => snap.ariaSnapshot).finally(() => clearTimeout(timer));
+    }
     return snap;
   };
 }

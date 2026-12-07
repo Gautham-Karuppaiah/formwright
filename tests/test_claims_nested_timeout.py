@@ -30,10 +30,10 @@ class NestedTimeout(unittest.TestCase):
         out = self.call([
             ('browser_evaluate', {'function': "() => document.addEventListener('input', e => { if (e.target.id !== 'search' || window.stalled) return; window.stalled = true; const end = Date.now() + 7000; while (Date.now() < end) {} })"}),
             ('formwright_fill', {'fields': [{'target': 'School', 'name': 'School', 'value': 'Northfield'}]}),
-        ], {'FORMWRIGHT_FILL_FIELD_MS': '6500'})
+        ], {'TOOL_LIMIT_MS': '6500'})
         reply = out[-1]
         print(reply)
-        self.assertRegex(reply, r'TIMEOUT|time budget exhausted')
+        self.assertRegex(reply, r'per-call time limit|Time ran out')
         self.assertIn('opening it drew', reply)
         self.assertIn('School picker', reply)
         self.assertIn('opened its list', reply)

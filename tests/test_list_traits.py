@@ -1,5 +1,5 @@
 """formwright_fill on list widgets whose habits break a reading or a key (tests/pages/list_traits.html, modal_list.html):
-typing stopped by a focus move names where the focus went; a hint naming an option is not the field's answer; an
+typing that loses its box to a focus move names where the focus went; a hint naming an option is not the field's answer; an
 option already chosen in a list taking several picks is not clicked (a click would undo it); a list that says it is busy
 is waited for; Escape is not pressed inside a dialog (it would close the dialog). Needs a browser:
 FORMWRIGHT_BROWSER_TESTS=1.
@@ -63,7 +63,7 @@ class ListTraits(unittest.TestCase):
 
     def test_typing_stopped_by_a_focus_move_names_where_the_focus_went(self):
         line = self.line(self.out[2], "Your city")
-        self.assertIn("typing stopped", line)
+        self.assertIn("focus", line)
         self.assertIn("map-picker", line)
         self.assertIn("Pick on the map", line)
 

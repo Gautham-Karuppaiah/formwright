@@ -346,6 +346,7 @@ def _split_run(text, model, d, timeout, submit):
     """One case as several sessions on one browser: each ends once its history passes SPLIT_TOKENS; the next gets
     the task plus the record handoff.py writes from the earlier sessions. Returns the summed job dict."""
     from . import sessions
+    from .stall import claim_recovery
     from . import control as state_file
     import secrets
     mode = os.environ.get("FORMWRIGHT_STALL_MODE", "off")
@@ -355,12 +356,13 @@ def _split_run(text, model, d, timeout, submit):
         raise ValueError("Progress monitoring requires FORMWRIGHT_PLAIN_SERVER=formwright")
     control = None
     monitor_env = {}
+    recovery_model = os.environ.get("FORMWRIGHT_RECOVERY_MODEL")
     if mode != "off":
         control = d / "control.json"
         journal = d / "progress.jsonl"
         journal.touch(mode=0o600)
         state_file.update(control, model=model, generation=0, route=None, stall_mode=mode,
-                          progress_file=str(journal), stall_salt=secrets.token_hex(32))
+                          recovery_model=recovery_model, progress_file=str(journal), stall_salt=secrets.token_hex(32))
         monitor_env = {"FORMWRIGHT_SESSION_CONTROL": str(control), "FORMWRIGHT_PROGRESS_FILE": str(journal)}
     from .mcp_relay import relay
     chrome, cdp = _chrome(d)
@@ -373,9 +375,10 @@ def _split_run(text, model, d, timeout, submit):
         def build(task, current_model, remaining, settings, env):
             if control:
                 state = json.loads(control.read_text())
-                state_file.update(control, model=current_model, generation=state["generation"] + 1, route=None)
-                if state.get("stall_evidence"):
-                    task += "\nController recovery evidence: " + json.dumps(state["stall_evidence"])
+                state_file.update(control, model=current_model, generation=state["generation"] + 1,
+                                  route=None, model_loop=None)
+                if state.get("model_loop") and current_model != state["model"]:
+                    task += "\n" + state["model_loop"]["reason"]
             return _cmd(task, current_model, None, remaining, submit, settings=settings,
                         grep=Path(env["FORMWRIGHT_SPLIT_STREAM"]).name != "plain.jsonl", pw=pw), env
 
@@ -383,11 +386,8 @@ def _split_run(text, model, d, timeout, submit):
             return _drive(cmd, d, current_model, seconds, env, stream)
 
         def route(result, current_model):
-            if control and json.loads(control.read_text()).get("route") == "stall":
-                recovery_model = os.environ.get("FORMWRIGHT_RECOVERY_MODEL")
-                if recovery_model and current_model != recovery_model:
-                    return recovery_model, ""
-                return None, "Repeated unsuccessful input continued after a controller warning"
+            if control and result.get("state") is None:
+                return claim_recovery(control, current_model), ""
             return None, ""
 
         return sessions.run(text, model, d, timeout, BUDGET_USD, SPLIT_TOKENS or 80000, build, drive,

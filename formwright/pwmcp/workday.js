@@ -4,6 +4,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const readline = require('readline');
 const human = require('./human');
+const { TOOL_CALL_MS } = require('./tool_limit');
 const root = path.resolve(__dirname, '../..');
 const fill = path.join(root, 'docs/workday/local/fill');
 const { execute } = require(path.join(fill, 'browser_commands'));
@@ -54,8 +55,9 @@ async function browserCommand(page, {command, timeoutMs}, advance) {
   });
   // An already submitted browser call may still be in flight. Keep the page
   // reserved until it returns so a newer command cannot overtake it.
-  const running = execute(command, {live: {page}, cfg: {pageFill: true, field: ''}, human, advance,
-    signal: controller.signal}).finally(() => pendingCommands.delete(page));
+  const running = human.withStopSignal(controller.signal, () => execute(command, {
+    live: {page}, cfg: {pageFill: true, field: ''}, human, advance, signal: controller.signal,
+  })).finally(() => pendingCommands.delete(page));
   pendingCommands.set(page, running);
   try {
     return await Promise.race([running, timeout]);
@@ -113,8 +115,7 @@ async function run(page, request, secrets = {}) {
   try {
     // The call stops itself before the client's per-call limit, so the model gets this reply (and the page lock
     // is released) instead of a bare timeout. Single browser actions keep their own short timeouts.
-    const realLimit = Number(process.env.TOOL_LIMIT_MS || process.env.MCP_TOOL_TIMEOUT || 1200000);
-    const limit = realLimit * Number(process.env.PRACTICE_SPEED || 1);
+    const limit = TOOL_CALL_MS;
     const stopAfter = limit * 0.9;
     if (pendingCommands.has(page)) return {error: 'A previous browser action is still finishing. Check the page before retrying.'};
     let history = inventories.get(page);
@@ -138,6 +139,7 @@ async function run(page, request, secrets = {}) {
       const wrapUp = new AbortController();
       const wrapTimer = setTimeout(() => wrapUp.abort(), limit * 0.75);
       const running = direct.run(page, request, log, controller.signal, wrapUp.signal).catch(error => {
+        if (error.code === 'INPUT_TIMEOUT') return {error: error.message};
         if (controller.signal.aborted) return {error: `This Workday call ran past the ${Math.round(limit / 1000)} second per-call limit. Read the page before continuing.`};
         throw error;
       }).finally(() => { clearTimeout(timeout); clearTimeout(wrapTimer); pendingCommands.delete(page); });

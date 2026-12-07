@@ -7,19 +7,15 @@ const { NOTES } = require('./notes');
 const reach = require('./reach');
 const human = require('./human');
 const ident = require('./refind');
+const { TOOL_CALL_MS, MCP_ACTION_MS } = require('./tool_limit');
 const { SEL, inPage, KINDS, bareName, same: sameText, holds, leads, steps: stepsOf, samePath } = require('./page');
 
 // FORMWRIGHT_FILL_DEBUG=1: each step with its time, to the server's stderr
 const DEBUG = process.env.FORMWRIGHT_FILL_DEBUG === '1';
 const T0 = Date.now();
 const dbg = (...a) => { if (DEBUG) process.stderr.write(`[fill ${((Date.now() - T0) / 1000).toFixed(2)}s] ${a.join(' ')}\n`); };
-const ACTION_MS = 3000;     // Playwright's wait for one action (visible, enabled, not covered)
-const FIELD_MS = +process.env.FORMWRIGHT_FILL_FIELD_MS || 25000;   // one field, all its steps: past this it stops acting
-const TYPE_MS = human.on ? FIELD_MS : ACTION_MS;   // typing key by key takes longer than one action
-const EVAL_MS = 4000;       // one call into the page
-const BUSY_MS = 2000;       // a loading response gets a bounded grace period beyond the step's own wait
-const RESERVE_MS = Math.min(4000, FIELD_MS / 5);
-const LIST_MS = 12000;      // trying a box that dropped its text as a list: open, look, pick
+// One per-tool-call watchdog, aligned with the browser tool's configured limit.
+const CALL_MS = TOOL_CALL_MS;
 // FORMWRIGHT_PROBE=0: only the moves each kind had before (no telling-word search, arrow walk, hover, read-only boxes)
 const PROBE = process.env.FORMWRIGHT_PROBE !== '0';
 
@@ -87,14 +83,6 @@ const SCROLL = inPage((el, toTop) => {
   }
   return false;
 });
-
-// A cheap fingerprint of the frame: when it stops changing, the page has settled. Polled from Node, never with a
-// timer inside the page: a page's timers can be held back for many seconds (seen after a native select).
-function SIG() {
-  const a = document.activeElement;
-  return document.getElementsByTagName('*').length + '|' + (document.body ? document.body.innerText.length : 0) + '|' +
-    (a ? a.tagName + (a.id || '') + ('value' in a ? a.value : '') : '');
-}
 
 // Focus the control and select what it holds (so typing replaces it): 'clear' (it held text), 'empty', or false
 // when it won't take the focus. Empty matters: a Backspace in an empty multi-select deletes its last choice.
@@ -274,21 +262,80 @@ const NEW_FOCUS = inPage((e, old) => {
 });
 const LABEL_OF = inPage(a => D.clean(D.labelOf(a) || a.getAttribute('placeholder')).slice(0, 60));
 // The field or its list says it is still loading (aria-busy).
-const BUSY = inPage(e => {
+const REACTION = inPage((e, question) => {
   const b = D.popupOwner(e);
   const ids = ['aria-controls', 'aria-owns'].flatMap(a => (b.getAttribute(a) || '').split(/\s+/)).filter(Boolean);
-  return [e, b, ...ids.map(i => D.byId(b, i))].some(x => x?.getAttribute('aria-busy') === 'true') || D.pending(e);
+  const lists = ids.map(i => D.byId(b, i)).filter(Boolean);
+  const area = question?.isConnected ? question : e.parentElement;
+  const loading = [area, e, b, ...lists].some(x => x?.getAttribute('aria-busy') === 'true') ||
+    D.pending(e) || !!area && [...area.querySelectorAll('[role=progressbar],progress,[aria-busy=true]')].some(D.seen);
+  const shown = root => D.clean(root?.innerText || '');
+  const elements = [...e.ownerDocument.querySelectorAll(`${D.FIELD},${D.OPTION},[role=alert],[role=dialog]`)]
+    .filter(D.seen).map(x => [x.tagName, x.id, D.labelOf(x), x.matches(D.OPTION) ? D.optionText(x) : shown(x)]);
+  const value = e.isConnected && e.type !== 'password' && typeof e.value === 'string' ? e.value : null;
+  return { signature: JSON.stringify([shown(area), lists.map(shown), elements, b.getAttribute('aria-expanded'),
+    value, e.checked]), loading, value };
 });
 
+// Match Playwright MCP's backend/utils.ts waitForCompletion request classes and caps. The fill tool needs
+// the pending count and a semantic DOM observation, which Tab.waitForCompletion doesn't expose. Observe response
+// headers so a streaming body can't hold up a field. Keep the watchdog in Node so it also works on a blocked page.
+const REACTION_MS = 5000, NAVIGATION_LOAD_MS = 10000, DEFAULT_SETTLE_MS = 500;
+const actionMs = tab => tab.context.config?.timeouts?.action || MCP_ACTION_MS;
+const REACTION_REQUESTS = new Set(['document', 'stylesheet', 'script', 'xhr', 'fetch']);
+function watchReaction(page) {
+  const pending = new Set();
+  let armed = false, navigation = false, changed = 0, generation = 0;
+  const mainNavigation = request => {
+    if (!request.isNavigationRequest()) return false;
+    // Service worker and early navigation requests can be reported before they have a frame.
+    try { return request.frame() === page.mainFrame(); } catch { return false; }
+  };
+  const requested = request => {
+    if (!armed || !REACTION_REQUESTS.has(request.resourceType())) return;
+    pending.add(request);
+    changed = Date.now();
+    if (mainNavigation(request)) navigation = true;
+  };
+  const answered = request => { if (pending.delete(request)) changed = Date.now(); };
+  const response = reply => answered(reply.request());
+  const failed = request => {
+    if (pending.has(request) && mainNavigation(request)) navigation = false;
+    answered(request);
+  };
+  const load = () => { if (navigation) { navigation = false; changed = Date.now(); } };
+  const events = { request: requested, response, requestfailed: failed, load };
+  for (const [name, fn] of Object.entries(events)) page.on(name, fn);
+  return {
+    arm() { armed = true; generation++; },
+    get generation() { return generation; },
+    get changed() { return changed; },
+    get pending() { return pending.size; },
+    get navigation() { return navigation; },
+    dispose() { for (const [name, fn] of Object.entries(events)) page.off(name, fn); },
+  };
+}
+
 // Leave the field as a person does: the focus leaves whatever holds it.
-function BLUR(e) { const a = e.getRootNode().activeElement; if (a && a !== e.ownerDocument.body && a.blur) a.blur(); }
+function BLUR(e) {
+  const active = e.getRootNode().activeElement;
+  if (!active || active === e.ownerDocument.body || !active.blur) return false;
+  active.blur();
+  return true;
+}
 
 // A locator for this very element (a CSS path in its frame), checked to point at it; null when it can't be built.
-async function pathLocator(h) {
-  const path = await capped(h.evaluate(PATH), 'reading the page');
+async function pathLocator(h, remaining) {
+  const path = await capped(h.evaluate(PATH), 'reading the field path', remaining());
   if (!path) return null;
-  const loc = (await h.ownerFrame()).locator(path);
-  return await capped(loc.evaluate((e, x) => e === x, h), 'reading the page').catch(() => false) ? loc : null;
+  const frame = await capped(h.ownerFrame(), 'finding the field frame', remaining());
+  const loc = frame?.locator(path);
+  return loc && await sameElement(loc, h, remaining()) ? loc : null;
+}
+
+function sameElement(locator, handle, ms) {
+  return capped(locator.evaluateAll((els, el) => els.length === 1 && els[0] === el && el.isConnected, handle),
+    'checking that the selector still points to the same field', ms).catch(() => false);
 }
 
 async function pageState(page, self, peers) {
@@ -325,7 +372,9 @@ function changes(a, b, ownErrors = []) {
 }
 
 // A page call that doesn't return in time is an error, not a hang.
-function capped(p, what, ms = EVAL_MS) {
+// The installed MCP driver's defaultConfig (coreBundle.js) gives an action 5 s. Reads here observe the current
+// page, using that bound solely to survive an unresponsive browser. A missing selector isn't waited on.
+function capped(p, what, ms = MCP_ACTION_MS) {
   let t;
   return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what}: no answer from the page in ${ms / 1000}s`)), ms); })])
     .finally(() => clearTimeout(t));
@@ -393,9 +442,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // the one element on the page now with this identity (refind.js); null when none or several. A page still
 // redrawing is read again while the field has time (more()).
-async function theOne(page, id, more) {
-  let found = await ident.lookup(page, id).catch(() => []);
-  while (found.stale && more()) found = await ident.lookup(page, id).catch(() => []);
+async function theOne(page, id, ms) {
+  const found = await capped(ident.lookup(page, id, ms), 'finding the redrawn field', ms).catch(() => []);
   const same = found.filter(x => !ident.differences(id, x.id).length);
   return same.length === 1 ? same[0].h : null;
 }
@@ -416,11 +464,11 @@ class Field {
     };
   }
   // a field out of time stops acting: every page call checks this, so no loop keeps going behind later calls
-  alive() { if (this.ctl.stopped) throw new Error('stopped: out of time'); }
-  left(cap = Infinity, reserve = RESERVE_MS) {
-    return Math.max(0, Math.min(cap, (this.ctl.start || Date.now()) + FIELD_MS - Date.now() - reserve, reserve && this.until ? this.until - Date.now() : Infinity));
+  alive() { if (this.ctl.stopped || !this.left()) throw new Error('stopped: out of time'); }
+  left(cap = Infinity, reserve = 0) {
+    return Math.max(0, Math.min(cap, (this.ctl.start || Date.now()) + CALL_MS - Date.now() - reserve, this.until ? this.until - Date.now() : Infinity));
   }
-  async wait(ms, reserve = RESERVE_MS) {
+  async wait(ms, reserve = 0) {
     this.alive();
     const left = this.left(ms, reserve);
     if (left > 0) await sleep(left);
@@ -430,18 +478,20 @@ class Field {
   // else the one with its role and name, else the one its original target points at. Any difference from what it was
   // leaves the answer unproven; either way the reply says it was found again.
   async el() {
-    if (await this._h.evaluate(e => e.isConnected).catch(() => false)) return this._h;
+    if (await this.connected(this._h)) return this._h;
     // calls made at the same time share one search
     this.finding ??= this.findAgain().finally(() => { this.finding = null; });
     return this.finding;
+  }
+  connected(handle, ms = this.actionTimeout) {
+    return capped(handle.evaluate(e => e.isConnected), 'checking whether the field is still on the page', ms);
   }
   async findAgain() {
     const was = await this.id;
     let h = null, now = null, how = 'its original target';
     if (was) {
-      let found = await ident.lookup(this.page, was).catch(() => []);
-      // a page still redrawing is read again, within the field's time
-      while (found.stale && this.left() > 0) found = await ident.lookup(this.page, was).catch(() => []);
+      const ms = this.actionTimeout;
+      const found = await capped(ident.lookup(this.page, was, ms), 'finding the redrawn field', ms).catch(() => []);
       const here = found.filter(x => !ident.differences(was, x.id).length);
       const one = here.length === 1 ? here[0] : found.length === 1 ? found[0] : null;
       if (one) {
@@ -465,48 +515,92 @@ class Field {
   async ev(fn, arg) {
     this.alive();
     const start = Date.now();
-    const result = await capped((await this.el()).evaluate(fn, arg), 'reading the page', Math.max(1, this.left(EVAL_MS, 0)));
+    const result = await capped((await this.el()).evaluate(fn, arg), 'reading the page', this.actionTimeout);
     this.ctl.pageCallMs = Math.max(this.ctl.pageCallMs || 0, Date.now() - start);
     return result;
   }
-  async evh(fn, arg) { this.alive(); return (await capped((await this.el()).evaluateHandle(fn, arg), 'reading the page', Math.max(1, this.left(EVAL_MS, 0)))).asElement(); }
+  async evh(fn, arg) { this.alive(); return (await capped((await this.el()).evaluateHandle(fn, arg), 'reading the page', this.actionTimeout)).asElement(); }
   // what to act on: the target's own locator while it still points at this control (Playwright's locator actions
   // are the ones MCP uses; Patchright's ElementHandle.selectOption never returned), else the element
   async target() {
     this.alive();
-    const h = await this.el();
-    if (this.loc && await capped(this.loc.evaluate((e, c) => e === c, h), 'x').catch(() => false)) return this.loc;
-    return h;
+    return this.el();
   }
-  async settle(quiet = 250, most = 2000) {
-    most = this.left(most, 1000);
-    const t0 = Date.now(); let last = null, since = t0;
-    while (Date.now() - t0 < most) {
-      const sig = await this.ev(SIG).catch(() => null);
-      if (sig !== last) { last = sig; since = Date.now(); }
-      else if (Date.now() - since >= quiet) break;
-      await this.wait(80);
+  get actionTimeout() {
+    // Playwright MCP's default actionability timeout. A control may be covered or disabled on a responsive page.
+    return Math.max(1, this.left(actionMs(this.tab)));
+  }
+  beginReaction() {
+    this.alive();
+    if (this.ctl.reactionNote) throw new Error(this.ctl.reactionNote);
+    this.ctl.reaction.arm();
+  }
+  async react(fn) {
+    this.beginReaction();
+    return fn();
+  }
+  async leave() {
+    if (this.ctl.reactionNote) return;
+    const observed = this.observedReaction === this.ctl.reaction.generation;
+    if (!await this.react(() => this.ev(BLUR)) && observed)
+      this.observedReaction = this.ctl.reaction.generation;
+  }
+  async settle() {
+    const watch = this.ctl.reaction;
+    if (this.ctl.reactionNote || this.observedReaction === watch.generation) return;
+    const quiet = this.tab.context.config?.timeouts?.settle ?? DEFAULT_SETTLE_MS;
+    const start = Date.now(), signatures = new Set();
+    let changed = start, observation, sawNavigation = watch.navigation;
+    for (;;) {
+      sawNavigation ||= watch.navigation;
+      const remaining = this.left(start + (sawNavigation ? NAVIGATION_LOAD_MS : REACTION_MS) - Date.now());
+      if (!remaining) break;
+      observation = await capped(this._h.evaluate(REACTION, this.q), 'observing the field after input', remaining).catch(() => null);
+      if (observation?.value != null && !this.secret) this.lastValue = observation.value;
+      const now = Date.now();
+      if (observation && !signatures.has(observation.signature)) {
+        signatures.add(observation.signature);
+        changed = now;
+      }
+      if (observation && !observation.loading && !watch.pending && !watch.navigation &&
+          now - Math.max(changed, watch.changed) >= quiet) {
+        this.observedReaction = watch.generation;
+        dbg('settled', now - start, 'ms');
+        return;
+      }
+      // Read again from Node so renderer timers don't hold up this call. Repeated states don't restart quiet time.
+      await this.wait(Math.min(80, start + (sawNavigation ? NAVIGATION_LOAD_MS : REACTION_MS) - now));
     }
-    dbg('settled', Date.now() - t0, 'ms');
+    if (!this.left()) return;
+    const seconds = (sawNavigation ? NAVIGATION_LOAD_MS : REACTION_MS) / 1000;
+    const facts = [];
+    if (watch.navigation) facts.push('the page is still navigating');
+    if (watch.pending) facts.push(`${watch.pending} request${watch.pending === 1 ? '' : 's'} still unanswered`);
+    if (observation?.loading) facts.push('the area around the field still shows a loading indicator');
+    if (!observation) facts.push('the field could not be read');
+    if (!facts.length) facts.push('the area around the field was still changing');
+    this.ctl.reactionNote = `After ${seconds} s, ${facts.join(' and ')}. Take another snapshot, wait with browser_wait_for, or move on.`;
+    dbg(this.ctl.reactionNote);
   }
   // The field as the model's snapshot shows it: Playwright's accessibility tree of the element and of its question
   // box, with the facts the tree has no slot for (notes.js). The one reading fill makes of a field.
   async read({ late = false } = {}) {
+    this.ctl.step = 'reading the field back';
     dbg('read');
-    const readEnd = Math.min(Date.now() + EVAL_MS, late ? Infinity : (this.ctl.start || Date.now()) + FIELD_MS);
-    const available = cap => Math.max(1, Math.min(cap, readEnd - Date.now()));
-    let h;
-    try { h = await this.el(); } catch (e) { return { status: 'gone', error: String(e).slice(0, 120) }; }
+    const readEnd = Date.now() + this.actionTimeout;
+    const remaining = () => Math.max(1, readEnd - Date.now());
+    const h = this._h;
     try {
-      const [loc, ql] = await Promise.all([
-        pathLocator(h),
-        this.q ? pathLocator(this.q).catch(() => null) : null,
-      ]);
+      if (!await this.connected(h, remaining())) return { status: 'gone', error: 'the field was replaced before read-back' };
+      const [loc, ql] = await capped(Promise.all([
+        pathLocator(h, remaining),
+        this.q ? pathLocator(this.q, remaining).catch(() => null) : null,
+      ]), 'finding the field in the accessibility tree', remaining());
       if (!loc) return { status: 'unread', error: 'the accessibility tree cannot reach this field' };
       this.loc ??= loc;
       this.tab.formwrightTreeRead = true;
-      const observe = (fn, arg) => capped(h.evaluate(fn, arg), 'reading the page', available(EVAL_MS));
-      const tree = l => capped(l.ariaSnapshotJSON({ mode: 'ai', timeout: available(ACTION_MS) }), 'reading the accessibility tree', available(EVAL_MS));
+      const observe = (fn, arg) => capped(h.evaluate(fn, arg), 'reading the field', remaining());
+      const tree = l => capped(l.ariaSnapshotJSON({ mode: 'ai', timeout: remaining() }), 'reading the accessibility tree', remaining());
       const [json, facts, x, question, records, group] = await Promise.all([
         tree(loc),
         observe(NOTES, this.info.role || (this.info.kind === 'text' ? 'textbox' : '')),
@@ -521,10 +615,11 @@ class Field {
         }) };
       })),
         ql ? tree(ql).catch(() => null) : null,
-        this.q ? this.q.evaluate(inPage((q, e) => D.answerTexts(q, e)), h).catch(() => []) : [],
+        ql ? capped(this.q.evaluate(inPage((q, e) => q.isConnected ? D.answerTexts(q, e) : []), h),
+          'reading recorded answers', remaining()).catch(() => []) : [],
         this.info.kind === 'group' ? observe(GROUP_ITEMS, null) : null,
       ]);
-      if (!await h.evaluate(e => e.isConnected)) return { status: 'gone', error: 'the field was replaced during read-back' };
+      if (!await this.connected(h, remaining())) return { status: 'gone', error: 'the field was replaced during read-back' };
       const r = fromTree(oneNode(json), question, facts, { ...x, label: this.info.label });
       if (x.list) {
         r.selected = x.list.map(text => ({ text, how: 'aria' }));
@@ -535,11 +630,13 @@ class Field {
         r.value = null; r.display = '';
       }
       r.records = records;
+      this.lastReading = r;
       dbg('read done');
       return r;
     } catch (e) {
-      if (!await h.evaluate(e => e.isConnected).catch(() => false)) return { status: 'gone', error: String(e).slice(0, 120) };
-      return { status: 'unread', error: String(e).split('\n')[0].slice(0, 120) };
+      if (!await this.connected(h, remaining()).catch(() => true))
+        return { status: 'gone', error: 'the field was replaced during read-back' };
+      return { status: 'unread', error: 'the browser could not read the current field; take another snapshot' };
     }
   }
   async look() { return this.read(); }
@@ -578,11 +675,11 @@ class Field {
     if (w !== 'ours') throw new Error(`the focus went to ${w === 'none' ? 'nothing' : JSON.stringify(w.slice(6))} ` +
                                       'and stayed there; stopped before sending keys to it');
   }
-  // a bounded attempt (trying a box as a list): past `until` it stops; `watch` stops it when the page changed
-  // anywhere else before the next press
+  // A move is followed by a page read; stop before a later key if focus moved elsewhere.
   async step() {
     this.alive();
-    if (!this.left()) throw new Error('field time budget exhausted; reserved time for cleanup and reply');
+    if (this.ctl.reactionNote) throw new Error(this.ctl.reactionNote);
+    if (!this.left()) throw new Error('tool call time limit reached');
     if (this.watch) await this.watch();
   }
   // after a move: the fields it drew that were not among `old` (every element before it), lists and what is in them
@@ -623,13 +720,13 @@ class Field {
     if (!el) { const v = await r?.jsonValue().catch(() => null); return v === false ? false : null; }
     return { el, text: await el.evaluate(x => x.innerText.replace(/\s+/g, ' ').trim()).catch(() => String(want)) };
   }
-  async key(k) { await this.step(); await this.guard(); await this.page.keyboard.press(k); }
+  async key(k) { await this.step(); await this.guard(); await this.react(() => this.page.keyboard.press(k)); }
   async type(text) {
     await this.step();
     const move = { verb: 'typing', what: String(text), took: false };
     this.moves.push(move); this.typed = true;
     await this.guard();
-    await this.page.keyboard.type(String(text), human.on ? { timeout: Math.max(1, this.left(TYPE_MS)) } : {});
+    await this.react(() => this.page.keyboard.type(String(text), human.on ? { budget: this.left() } : {}));
     move.took = true;
   }
   // Escape closes whatever holds the focus: a dialog, a whole form. Pressed only while this field's own list is
@@ -662,7 +759,7 @@ class Field {
     if (await capped(el.evaluate(DISABLED), 'reading the page').catch(() => false))
       throw new Error(`the page marks ${JSON.stringify(await el.evaluate(e => (e.innerText || e.getAttribute('aria-label') || e.tagName).replace(/\s+/g, ' ').trim().slice(0, 60)).catch(() => 'it'))} disabled; not clicked`);
     // only a person's click: on screen, on top, enabled; never a click fired from a page script
-    try { await this.act(el, x => x.click({ timeout: ACTION_MS }), find, 'clicked'); return 'click'; }
+    try { await this.act(el, x => x.click({ timeout: this.actionTimeout }), find, 'clicked'); return 'click'; }
     catch (e) { dbg('click failed:', String(e.message || e).replace(/\s+/g, ' ').slice(0, 1500)); throw new Error(`the click could not be confirmed (${shortWhy(e)}); stopped`); }
   }
   // an action on the field's own control, found again after a redraw by its target and label
@@ -676,56 +773,43 @@ class Field {
   // during pointer travel; when it does not point at one element, the element itself.
   async liveTarget(el) {
     if (!el.ownerFrame) return el;
-    const id = await ident.identityOf(this.page, el).catch(() => null);
+    if (this.loc && await sameElement(this.loc, el, this.actionTimeout)) return this.loc;
+    const id = await capped(ident.identityOf(this.page, el), 'reading the target identity', this.actionTimeout).catch(() => null);
     if (!id) return el;
-    const loc = (await el.ownerFrame()).getByRole(id.role, { name: id.named, exact: true });
-    return await loc.count().catch(() => 0) === 1 ? loc : el;
+    const frame = await capped(el.ownerFrame(), 'finding the target frame', this.actionTimeout).catch(() => null);
+    const loc = frame?.getByRole(id.role, { name: id.named, exact: true });
+    return loc && await sameElement(loc, el, this.actionTimeout) ? loc : el;
   }
   async act(el, fn, find = null, verb = 'acted') {
     const was = find ? null : await capped(ident.identityOf(this.page, el), 'reading the page').catch(() => null);
     if (await el.evaluate(inPage(e => D.submits(e))).catch(() => false)) throw new Error('this button submits the form; left it for the applicant');
     const move = { verb, what: was?.named || this.info.label || this.info.tag, took: false };
     this.moves.push(move);
-    try { const result = await fn(await this.liveTarget(el)); move.took = true; return result; }
+    const dispatch = async element => {
+      if (element.ownerFrame && !await this.connected(element)) throw new Error('element is detached');
+      const target = await this.liveTarget(element);
+      if (element.ownerFrame && !await this.connected(element)) throw new Error('element is detached');
+      return this.react(() => fn(target));
+    };
+    try { const result = await dispatch(el); move.took = true; return result; }
     catch (e) {
       if (e.code || !NOT_ATTACHED.test(String(e.message || e))) throw e;
       this.alive();
       dbg('not attached; finding it again:', shortWhy(e));
       let again = null;
-      try { again = find ? await find() : was ? await theOne(this.page, was, () => this.left() > 0) : null; } catch { }
+      try { again = find ? await find() : was ? await theOne(this.page, was, this.actionTimeout) : null; } catch { }
       if (!again) throw new Error(`the page redrew it as the tool acted (${shortWhy(e)}) and no one element like it is on the page now`);
-      try { const r = await fn(await this.liveTarget(again)); move.took = true; this.did.push('the page redrew what the tool was acting on; found it again and acted once more'); return r; }
+      try { const r = await dispatch(again); move.took = true; this.did.push('the page redrew what the tool was acting on; found it again and acted once more'); return r; }
       catch (e2) {
         if (e2.code) throw e2;
         throw new Error(`the page redrew it as the tool acted; found it again and tried once more: ${shortWhy(e2)}`);
       }
     }
   }
-  // The field or its list says it is still loading (aria-busy): what it shows may be the last search's results.
-  async busy() {
-    return !!await this.ev(BUSY).catch(() => false);
-  }
-  // waiting on a busy field: up to BUSY_MS past a step's own wait, never into the field's last few seconds
-  mayWait(t0, ms) {
-    if (this.busyWaitSpent) return false;
-    const fieldEnd = this.ctl.start ? this.ctl.start + FIELD_MS - RESERVE_MS : Infinity;
-    return Date.now() < Math.min(t0 + ms + BUSY_MS, fieldEnd) && !(this.until && Date.now() > this.until);
-  }
-  async poll(before, want, ms = 4000, opening = false) {
-    const t0 = Date.now(); let last = null, same = 0, items = [];
-    ms = this.left(ms);
-    while (this.left() > 0) {
-      this.alive();
-      if (Date.now() - t0 >= ms && !(this.mayWait(t0, ms) && await this.busy())) break;
-      await this.wait(250);
-      items = await this.items(before);
-      if (opening && !items.length && stepsOf(this.value).length === 1 && this.prior && (await this.newFields(this.prior))?.one) break;
-      if (items.length && this.match(want, items).pick) break;
-      same = items.length && JSON.stringify(items) === last ? same + 1 : 0;
-      if (same >= 2 && !(this.mayWait(t0, ms) && await this.busy())) break;
-      last = JSON.stringify(items);
-    }
-    return items;
+  async poll(before) {
+    this.ctl.step = 'waiting for choices after input';
+    await this.settle();
+    return this.items(before);
   }
   async open(before) {
     await this.step();
@@ -733,40 +817,48 @@ class Field {
     let items = [];
     if (await this.ev(FOCUS).catch(() => false)) {
       await this.key('ArrowDown');
-      items = await this.poll(before, null, 1500, true);
+      items = await this.poll(before);
     }
-    if (!items.length && !(this.prior && await this.newFields(this.prior))) {
+    if (!this.ctl.reactionNote && !items.length && !(this.prior && await this.newFields(this.prior))) {
       const expanded = await this.ev(inPage(e => D.popupOwner(e).getAttribute('aria-expanded') === 'true'));
       if (!expanded) await this.clickEl(await this.target(), () => this.target());
-      items = await this.poll(before, null, 2000, true);
+      items = await this.poll(before);
     }
     if (this.rebase) await this.rebase();
     return items;
   }
   // An open list read to its end: a list that draws only the rows in view, or loads more rows at its end, is scrolled
-  // down until a scroll moves nothing and no new rows come within a second; a list that won't scroll is walked with
-  // the arrow keys (keys only while the focus is in this field or its list). Stops once `enough` holds for what it
+  // down until a scroll moves nothing and the settled list shows no new rows. A list that won't scroll is walked
+  // with arrow keys while its focus moves to new options. Stops once `enough` holds for what it
   // read, or out of time. Every row seen counts, drawn now or not. { items, scrolled, walked, timeUp }
   async readAll(before, items, enough = () => false) {
     items = items.slice();
     const grow = async () => { let n = 0; for (const x of await this.items(before)) if (!items.includes(x)) { items.push(x); n++; } return n; };
-    const late = () => (this.until && Date.now() > this.until) || (this.ctl.start && Date.now() > this.ctl.start + FIELD_MS - RESERVE_MS);
+    const late = () => this.ctl.reactionNote || !this.left();
     let scrolled = 0, walked = 0;
     for (let i = 0; !enough(items) && items.length && i < 200 && !late(); i++) {
-      const moved = await this.ev(SCROLL, false).catch(() => false);
-      await this.wait(200);
-      let n = await grow();
-      for (let w = 0; !moved && !n && w < 4; w++) { await this.wait(250); n = await grow(); }
+      const moved = await this.react(() => this.ev(SCROLL, false)).catch(() => false);
+      await this.settle();
+      const n = await grow();
       if (!moved && !n) break;
       scrolled++;
     }
-    if (PROBE && !enough(items) && items.length && !scrolled) {
-      let idle = 0;
-      for (let i = 0; i < 80 && idle < 6 && !enough(items) && !late(); i++) {
+    if (PROBE && !enough(items) && items.length && !scrolled && !late()) {
+      const active = () => this.ev(inPage(e => {
+        const focused = e.getRootNode().activeElement;
+        const id = focused?.getAttribute('aria-activedescendant') || D.popupOwner(e).getAttribute('aria-activedescendant');
+        const node = id ? D.byId(e, id) : focused;
+        return node && JSON.stringify([node.id, node.getAttribute('role'), D.labelOf(node)]);
+      }));
+      const visited = new Set([await active()]);
+      for (let i = 0; i < 80 && !enough(items) && !late(); i++) {
         await this.key('ArrowDown');
-        await this.wait(60);
+        await this.settle();
         const n = await grow();
-        walked += n; idle = n ? 0 : idle + 1;
+        const focused = await active();
+        if (!n && visited.has(focused)) break;
+        visited.add(focused);
+        walked += n;
       }
     }
     return { items, scrolled, walked, timeUp: !!late() && !enough(items) };
@@ -776,11 +868,11 @@ class Field {
   async itemEl(mark, before, head = null) {
     let el = await this.evh(ITEMS, { mark, before, head, prior: this.prior });
     if (el) return el;
-    await this.ev(SCROLL, true).catch(() => false);
-    for (let i = 0; !el && i < 200; i++) {
+    if (await this.react(() => this.ev(SCROLL, true)).catch(() => false)) await this.settle();
+    for (let i = 0; !el && i < 200 && !this.ctl.reactionNote; i++) {
       el = await this.evh(ITEMS, { mark, before, head, prior: this.prior });
-      if (el || !await this.ev(SCROLL, false).catch(() => false)) break;
-      await this.wait(200);
+      if (el || !await this.react(() => this.ev(SCROLL, false)).catch(() => false)) break;
+      await this.settle();
     }
     return el;
   }
@@ -793,11 +885,7 @@ class Field {
   // a list still open or still fading out (another field's, or this one's from a moment ago): close it and wait
   // until it is gone, so its options aren't taken for this field's
   async quiet() {
-    for (let i = 0; i < 8; i++) {
-      if (!(await this.items()).length) return;
-      if (i === 0) await this.escape();
-      await this.wait(150);
-    }
+    if ((await this.items()).length && await this.escape()) await this.settle();
   }
 }
 
@@ -945,7 +1033,7 @@ async function fillText(f, value) {
   if (NATIVE[f.info.type]) {
     const v = nativeValue(f.info.type, value);
     if (v !== value) f.did.push(`a ${f.info.type} box: wrote ${JSON.stringify(value)} as ${JSON.stringify(v)}`);
-    try { await f.onField(t => t.fill(v, { timeout: TYPE_MS })); }
+    try { await f.onField(t => t.fill(v, { timeout: f.actionTimeout })); }
     catch (e) { throw new Error(`a ${f.info.type} box takes ${NATIVE[f.info.type]}; ${String(e.message).split('\n')[0].slice(0, 120)}`); }
     await f.settle();
     return { want: v };
@@ -958,15 +1046,18 @@ async function fillText(f, value) {
     const rb = await f.read();
     return { blocked: 'the answer names a path through a list', path: true };
   }
+  f.ctl.step = `checking whether ${f.info.label || 'the field'} has an open list`;
   await f.quiet();
+  f.ctl.step = `reading choices offered to ${f.info.label || 'the field'}`;
   const before = await f.items();
   f.moves.push({ verb: 'typing', what: f.secret ? '(secret)' : secret.value });
-  try { await f.onField(t => t.fill(secret.value, { timeout: TYPE_MS })); }
+  f.ctl.step = `typing into ${f.info.label || 'the field'}`;
+  try { await f.onField(t => t.fill(secret.value, { timeout: f.actionTimeout })); }
   catch (e) {
     // the page swapped the box mid-typing: find the field again and put the answer in whole, proven by read-back
     if (e.code !== 'TARGET_REPLACED') throw e;
     f.alive();
-    try { await f.onField(t => human.nativeFill(t, secret.value, { timeout: FIELD_MS })); }
+    try { await f.onField(t => human.nativeFill(t, secret.value, { timeout: f.actionTimeout })); }
     catch (nativeError) {
       if (!/not attached/i.test(nativeError.message || '')) throw nativeError;
       f.alive();
@@ -978,14 +1069,20 @@ async function fillText(f, value) {
   f.typed = true;
   if (f.ctl.inputNotes?.length) f.did.push(...f.ctl.inputNotes.splice(0));
   f.did.push(f.secret ? (secret.isSecret ? `typed the secret ${value}` : 'typed the password (hidden)') : `typed ${JSON.stringify(value.length > 60 ? value.slice(0, 57) + '...' : value)}`);
-  await f.settle(300, 1500);
+  f.ctl.step = `waiting for ${f.info.label || 'the field'} to settle`;
+  await f.settle();
+  if (f.ctl.reactionNote) return { secret: f.secret, expected: secret.value, typed: String(value), unpicked: true };
   // suggestions the browser draws itself (a datalist): no snapshot or option list shows them, so text that isn't
   // one of them is reported with them
   const sugg = secret.isSecret ? null : await f.ev(e => e.list ? [...e.list.options].map(o => (o.value || o.text || '').trim()).filter(Boolean) : null).catch(() => null);
   if (sugg?.length && !sugg.some(x => sameText(x, value)))
     f.did.push(`${JSON.stringify(value)} is not one of the box's ${sugg.length} suggestions (${sugg.slice(0, 15).map(x => JSON.stringify(x)).join(', ')}${sugg.length > 15 ? ', ...' : ''})`);
+  f.ctl.step = `checking choices offered to ${f.info.label || 'the field'}`;
   let pops = await f.items(before);
-  if (!pops.length && !secret.isSecret && !NATIVE[f.info.type] && f.info.kind !== 'date') pops = await f.poll(before, value, 500);
+  if (!pops.length && !secret.isSecret && !NATIVE[f.info.type] && f.info.kind !== 'date') {
+    f.ctl.step = `waiting for choices for ${f.info.label || 'the field'}`;
+    pops = await f.poll(before);
+  }
   // a list opened by typing is reported; whether the typed text counted shows when the box is left (it keeps it or not)
   let doubt = null, unpicked = false, picked = false, searchPick = null, suggestionPick = null, offered = false, opened = false;
   if (pops.length) {
@@ -1018,15 +1115,9 @@ async function fillText(f, value) {
   // Only outside a form: there Enter can send the whole form.
   // A list that typing already filled with related options is not waiting for a search.
   if (f.info.search && !picked && !offered && !secret.isSecret && !(await f.ev(e => !!e.form).catch(() => true))) {
-    await f.onField(t => t.press('Enter', { timeout: ACTION_MS }));
-    // a search often asks the server: wait for results to replace what the list showed before Enter
-    const shown = String(await f.items(before));
-    let found = [];
-    for (const t0 = Date.now(), cap = f.left(4000); f.left() > 0 && (Date.now() < t0 + cap || (f.mayWait(t0, cap) && await f.busy()));) {
-      await f.settle(300, 1500);
-      found = await f.items(before);
-      if (found.length && String(found) !== shown && !(f.mayWait(t0, 4000) && await f.busy())) break;
-    }
+    await f.onField(t => t.press('Enter', { timeout: f.actionTimeout }));
+    const found = await f.poll(before);
+    if (f.ctl.reactionNote) return { secret: f.secret, expected: secret.value, typed: String(value), unpicked: true };
     const m = f.match(value, found);
     if (m.pick && m.exact) {
       // proof: the question shows the picked text as a whole item once more than before the click (a box's own
@@ -1043,7 +1134,6 @@ async function fillText(f, value) {
       } else if (c.pick) f.did.push(`clicked the result ${JSON.stringify(m.pick)}, but the question does not show it taken`);
     }
     else if (found.length) {
-      if (await f.busy()) { f.emptySearch = true; f.busyWaitSpent = true; }
       f.did.push(`pressed Enter to search; ${found.length} results shown, none exactly the answer (${found.slice(0, 15).map(o => JSON.stringify(o)).join(', ')}${found.length > 15 ? ', ...' : ''}); to take one, give its text exactly`);
       await f.escape(before);
       await f.settle();
@@ -1112,7 +1202,7 @@ async function fillDate(f, value) {
     if (!await f.escape(before)) await f.key('Tab');
     await f.settle();
   }
-  await f.ev(BLUR);
+  await f.leave();
   await f.settle();
   const rb = await f.read();
   const held = rb.value || rb.query;
@@ -1121,8 +1211,13 @@ async function fillDate(f, value) {
   f.did.push(held ? `the box holds ${JSON.stringify(String(held))} after leaving, which the tool does not read as that date; followed its calendar`
                   : 'the box did not keep that date after leaving; followed its calendar');
   await f.clickEl(await f.target(), () => f.target());
-  for (; f.left() > 2000;) {
+  await f.settle();
+  const visited = new Set();
+  while (f.left() > 0 && !f.ctl.reactionNote) {
     const items = await f.ev(inPage((e, old) => D.calendarState(e, old)), f.prior);
+    const panel = JSON.stringify(items);
+    if (visited.has(panel)) break;
+    visited.add(panel);
     const day = items.find(x => x.iso === iso);
     let choice = day;
     if (!choice) {
@@ -1152,14 +1247,16 @@ async function fillDatePart(f, value) {
   if (!want) throw new Error(`a ${f.info.label || 'date'} part takes digits; ${JSON.stringify(value)} has none`);
   const page = f.page, el = await f.el();
   const held = async () => String(await el.evaluate(e => e.value || e.getAttribute('aria-valuenow') || '').catch(() => '')).replace(/\D/g, '');
-  await el.scrollIntoViewIfNeeded({ timeout: ACTION_MS }).catch(() => {});
+  await el.scrollIntoViewIfNeeded({ timeout: f.actionTimeout }).catch(() => {});
   const box = await el.boundingBox();
-  if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  f.beginReaction();
+  if (box && human.on) await human.clickPoint(page, box.x + box.width / 2, box.y + box.height / 2);
+  else if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   else await el.focus();
   for (let i = 0; i < 5 && await held(); i++) await page.keyboard.press('Backspace');
-  await page.keyboard.type(want, { delay: 40 });
+  await page.keyboard.type(want);
   f.did.push(`a date part: pressed it where it is drawn, emptied it, typed ${want} as keys`);
-  await page.evaluate(() => document.activeElement?.blur()).catch(() => {});
+  await f.leave().catch(() => {});
   await f.settle();
   return { digits: want };
 }
@@ -1223,11 +1320,19 @@ async function fillCheck(f, value) {
     return { blocked: f.did.at(-1), uncertain: !rb.checked, want };
   }
   if (rb.checked === want) { f.did.push(`already ${want ? 'ticked' : 'not ticked'}`); return { want }; }
+  // A box with no area cannot be clicked. Go directly to the visible label instead of waiting on actionability.
+  if (!f.info.toggle && await f.ev(e => {
+    const rect = e.getBoundingClientRect();
+    return !rect.width || !rect.height;
+  })) {
+    const how = await tickByScreen(f, await f.el(), radio);
+    return how.ok ? { want, clicked: true } : { blocked: how.why, uncertain: radio, want };
+  }
   if (f.info.toggle) {
     // a toggle button flips on each press: one click, then its own pressed state says where it is
     await f.clickEl(await f.target(), () => f.target());
     f.did.push(`pressed it to turn it ${want ? 'on' : 'off'}`);
-  } else try { await f.onField(t => t.setChecked(want, { timeout: ACTION_MS })); f.did.push(want ? 'ticked it' : 'unticked it'); }
+  } else try { await f.onField(t => t.setChecked(want, { timeout: f.actionTimeout })); f.did.push(want ? 'ticked it' : 'unticked it'); }
   catch (e) {
     f.did.push(`tried to ${want ? 'tick' : 'untick'} it: ${shortWhy(e)}`);
     await f.settle();
@@ -1258,7 +1363,7 @@ async function tickByScreen(f, el, radio) {
 // What is drawn at the box's own centre, clicked when it is part of the same question and nothing else a click acts
 // on (a link, a button, another field). { ok, what } or { why }.
 async function clickAtPlace(f, el) {
-  await el.scrollIntoViewIfNeeded({ timeout: ACTION_MS }).catch(() => {});
+  await el.scrollIntoViewIfNeeded({ timeout: f.actionTimeout }).catch(() => {});
   const r = await el.evaluateHandle(inPage((e, q) => {
     const b = e.getBoundingClientRect();
     if (!b.width || !b.height) return { why: 'it takes no space on screen' };
@@ -1280,7 +1385,7 @@ async function clickAtPlace(f, el) {
   if (why) return { why };
   const hit = (await r.getProperty('hit')).asElement();
   const [x, y, what] = await Promise.all(['x', 'y', 'what'].map(async k => (await r.getProperty(k)).jsonValue()));
-  try { await f.act(hit, t => t.click({ timeout: ACTION_MS, position: { x, y } }), null, 'clicked'); }
+  try { await f.act(hit, t => t.click({ timeout: f.actionTimeout, position: { x, y } }), null, 'clicked'); }
   catch (e) { return { why: `the click on it failed (${shortWhy(e)})` }; }
   await f.settle();
   return { ok: true, what };
@@ -1301,7 +1406,7 @@ async function clickLabel(f, el) {
   if (!lab) return { why: 'its label is not shown' };
   // A label may hold links or buttons (a notice, terms): a click on them opens those, not the box. The click goes to
   // a point of the label's own text that nothing else covers; a label with no such point is not clicked.
-  await lab.scrollIntoViewIfNeeded({ timeout: ACTION_MS }).catch(() => {});
+  await lab.scrollIntoViewIfNeeded({ timeout: f.actionTimeout }).catch(() => {});
   const at = await lab.evaluate(inPage(l => {
     // what else in the label a click would act on: anything but an on/off box (the label's own box)
     const other = n => { const o = n.closest(D.ACTS); return o && l.contains(o) && !D.isChoice(o) ? o : null; };
@@ -1320,7 +1425,7 @@ async function clickLabel(f, el) {
     return null;
   })).catch(() => null);
   if (!at) return { why: "found no point on its label's text a click reaches without hitting a link, a button or something drawn over it" };
-  try { await lab.click({ timeout: ACTION_MS, position: at }); } catch (e) { return { why: `the click on its label failed (${shortWhy(e)})` }; }
+  try { await f.react(() => lab.click({ timeout: f.actionTimeout, position: at })); } catch (e) { return { why: `the click on its label failed (${shortWhy(e)})` }; }
   await f.settle();
   return { ok: true };
 }
@@ -1352,7 +1457,7 @@ async function fillGroup(f, value) {
     // an on/off button is pressed; a box or radio is ticked, through its label when the box itself is covered
     const again = () => f.evh(GROUP_ITEMS, m.pick);
     if (it.toggle) try { await f.clickEl(el, again); } catch (e) { misses.push(w); f.did.push(`${JSON.stringify(m.pick)}: ${String(e.message || e).split('\n')[0]}`); continue; }
-    else try { await f.act(el, x => x.check({ timeout: ACTION_MS }), again); }
+    else try { await f.act(el, x => x.check({ timeout: f.actionTimeout }), again); }
     catch (e) {
       f.did.push(`tried to choose ${JSON.stringify(m.pick)}: ${shortWhy(e)}`);
       if (!(await tickByScreen(f, el, !f.info.many)).ok) { misses.push(w); f.did.push(`${JSON.stringify(m.pick)} not chosen`); continue; }
@@ -1367,7 +1472,7 @@ async function fillGroup(f, value) {
       const el = await f.evh(GROUP_ITEMS, it.text);
       const again = () => f.evh(GROUP_ITEMS, it.text);
       if (it.toggle) try { await f.clickEl(el, again); } catch (e) { f.did.push(`${JSON.stringify(it.text)}: ${String(e.message || e).split('\n')[0]}; left it`); continue; }
-      else try { await f.act(el, x => x.uncheck({ timeout: ACTION_MS }), again); }
+      else try { await f.act(el, x => x.uncheck({ timeout: f.actionTimeout }), again); }
       catch (e) {
         f.did.push(`tried to untick ${JSON.stringify(it.text)}: ${shortWhy(e)}`);
         if (!(await tickByScreen(f, el, false)).ok) { f.did.push(`${JSON.stringify(it.text)} left as it was`); continue; }
@@ -1410,7 +1515,7 @@ async function fillSelect(f, value) {
     dbg('selectOption', JSON.stringify(picks));
     // the browser's own option picking, as from the list a person opens; never events fired from a page script
     const field = async () => f.loc || await f.el();
-    await f.act(await field(), t => t.selectOption(picks.map(p => p.opt), { timeout: ACTION_MS }), field);
+    await f.act(await field(), t => t.selectOption(picks.map(p => p.opt), { timeout: f.actionTimeout }), field);
     dbg('selected');
     f.did.push(`selected ${picks.map(p => JSON.stringify(p.text)).join(', ')}`);
     await f.settle();
@@ -1451,9 +1556,9 @@ async function fillListbox(f, value) {
 
 async function fillFile(f, value) {
   const paths = Array.isArray(value) ? value : [String(value)];
-  await f.onField(t => t.setInputFiles(paths, { timeout: ACTION_MS }));
+  await f.onField(t => t.setInputFiles(paths, { timeout: f.actionTimeout }));
   f.did.push(`attached ${paths.map(p => JSON.stringify(p.split(/[\\/]/).pop())).join(', ')}`);
-  await f.settle(400, 3000);
+  await f.settle();
   return { files: paths.map(p => p.split(/[\\/]/).pop()) };
 }
 
@@ -1465,7 +1570,7 @@ async function fillSlider(f, value) {
   const now = () => parseFloat(String(Array.isArray(rb.value) ? rb.value[0] : rb.value).replace(/[^\d.-]/g, ''));
   if (isNaN(want)) { f.did.push(`${JSON.stringify(value)} is not a number`); return { blocked: f.did.at(-1) }; }
   if (f.info.tag === 'input') {
-    try { await f.onField(t => t.fill(String(want), { timeout: ACTION_MS })); f.did.push(`set it to ${want}`); await f.settle(); }
+    try { await f.onField(t => t.fill(String(want), { timeout: f.actionTimeout })); f.did.push(`set it to ${want}`); await f.settle(); }
     catch { }
     rb = await f.read();
   }
@@ -1518,9 +1623,9 @@ async function clickPick(f, before, items, pick, head = null, path = [], hovered
   if (hovered) {
     // shown only while the item holding it is hovered: brought into view first, so the click scrolls nothing and the
     // pointer can't land on another item on its way; then the holder is hovered again
-    await el.scrollIntoViewIfNeeded({ timeout: ACTION_MS }).catch(() => {});
-    await hovered.hover({ timeout: ACTION_MS }).catch(() => {});
-    await f.wait(100);
+    await el.scrollIntoViewIfNeeded({ timeout: f.actionTimeout }).catch(() => {});
+    await f.react(() => hovered.hover({ timeout: f.actionTimeout })).catch(() => {});
+    await f.settle();
   }
   if (await el.evaluate(o => (o.getAttribute('aria-selected') === 'true' || o.getAttribute('aria-checked') === 'true' ||
       !!o.querySelector('input[type=checkbox]:checked')) &&
@@ -1569,8 +1674,8 @@ async function inLevel(f, before, items, want, steps, path = [], opener = null, 
       let how = 'opened', got = [], held = null;
       if (PROBE) {
         await f.step();
-        await el.hover({ timeout: ACTION_MS }).catch(() => {});
-        got = fresh(await f.poll(before, next, 1500));
+        await f.react(() => el.hover({ timeout: f.actionTimeout })).catch(() => {});
+        got = fresh(await f.poll(before));
         how = 'hovered';
         if (got.length) held = el;
       }
@@ -1579,7 +1684,7 @@ async function inLevel(f, before, items, want, steps, path = [], opener = null, 
         all = await f.all();
         await f.clickEl(el, () => f.itemEl(hm.pick, before));
         await f.settle();
-        got = fresh(await f.poll(before, next));
+        got = fresh(await f.poll(before));
         how = 'opened';
       }
       if (got.length || !PROBE) return inLevel(f, before, got, want, steps.slice(1), [...path, bareName(hm.pick)], { how, name: hm.pick }, held);
@@ -1686,7 +1791,7 @@ async function chooseOne(f, want) {
     await f.clear();
     if (typed) {
       await f.type(typed);
-      items = await f.poll(before, want);
+      items = await f.poll(before);
       listed = items.length > 0 || (!responseBefore && await f.ev(inPage(e => D.searchResponse(e))));
       f.did.push(`typed ${JSON.stringify(typed)}: ${seen(items)}`);
     }
@@ -1694,10 +1799,10 @@ async function chooseOne(f, want) {
     // (its longer words first, a few at most)
     const words = PROBE && listed && w.length <= 40 && !named && w.split(/\s+/).length > 1 ? [...new Set(w.split(/\s+/))].filter(x => x.length >= 4).sort((a, b) => b.length - a.length).slice(0, 3) : [];
     for (const word of words) {
-      if (fits(items) || f.left() < 4000) break;
+      if (fits(items) || f.left() <= 0) break;
       await f.clear();
       await f.type(word);
-      const got = await f.poll(before, want);
+      const got = await f.poll(before);
       f.did.push(`typed ${JSON.stringify(word)}: ${seen(got)}`);
       listed = listed || got.length > 0;
       if (fits(got)) { items = got; typed = word; }
@@ -1795,7 +1900,7 @@ async function watchFor(f, tab, h, peers, rb0, before) {
   // out of the field's own time, leaving enough to close what it opened, read the field and reply
   // a path the model named is followed for the field's own time; trying a box as a list is a guess, so shorter
   const named = /\s›\s/.test(String(f.value ?? ''));
-  f.until = Math.min(named ? Infinity : Date.now() + LIST_MS, (f.ctl.start || Date.now()) + FIELD_MS - RESERVE_MS);
+  f.until = (f.ctl.start || Date.now()) + CALL_MS;
   f.carry = base.options.filter(o => !before.options.includes(o));
   return base;
 }
@@ -1913,15 +2018,15 @@ async function tryAs(f, n, value, { tab, h, peers, rb0, before }, prior) {
   const pick = got0 && got0.picks && got0.picks.length === 1 ? got0.picks[0] : null;
   const leave = async () => {
     if ((await f.items(shown0)).length) await f.escape(shown0).catch(() => {});
-    await f.ev(BLUR).catch(() => {});
+    await f.leave().catch(() => {});
     await f.settle();
   };
   await leave();
-  if (n.restore && !pick && !f.ctl.stopped) {
-    const end = (f.ctl.start || Date.now()) + FIELD_MS - 1000;
+  if (n.restore && !pick && !f.ctl.stopped && !f.ctl.reactionNote) {
+    const end = (f.ctl.start || Date.now()) + CALL_MS;
     if (Date.now() >= end) throw new Error('no cleanup time remains to restore the original text');
     const target = await f.el();
-    await human.runField(f.ctl, end, () => human.nativeFill(target, String(value), { timeout: Math.max(1, end - Date.now()) }));
+    await f.react(() => human.runField(f.ctl, end, () => human.nativeFill(target, String(value), { timeout: f.actionTimeout })));
     await leave();
     f.did.push('no option fit; typed the text back in whole');
     return prove(f, prior, { rb0 });
@@ -2085,7 +2190,9 @@ function coversAnswer(want, shown) {
 }
 
 async function prove(f, claim, { rb0, late = false }) {
-  const rb = await f.read({ late }).catch(e => ({ status: 'unread', error: shortWhy(e) }));
+  let rb = await f.read({ late });
+  // Read never waits for a missing element. After our own action, separately look for the unique replacement.
+  if (!late && rb.status === 'gone' && !f.ctl.reactionNote && await f.el().catch(() => null)) rb = await f.read();
   const wants = claim.wants || (Array.isArray(f.value) ? f.value : [claim.want ?? f.value]);
   const empty = r => !(Array.isArray(r.value) ? r.value.length : r.value) && !r.query && !r.display && !r.selected?.length && !r.checked;
   // a pick or tick that landed, or a doubt the page itself raised, stays UNSURE when the reading is the same as
@@ -2127,7 +2234,7 @@ async function prove(f, claim, { rb0, late = false }) {
       rb.value != null || claim.viaCalendar || String(held) !== claim.typed ? '' : 'the date text remained, but no saved calendar choice was shown');
   }
   if (claim.secret) {
-    const same = await capped(f._h.evaluate((e, expected) => e.isConnected ? e.value === expected : null, claim.expected), 'checking the protected value', late ? EVAL_MS : Math.max(1, f.left(EVAL_MS, 0))).catch(() => null);
+    const same = await capped(f._h.evaluate((e, expected) => e.isConnected ? e.value === expected : null, claim.expected), 'checking the protected value', f.actionTimeout).catch(() => null);
     return result(same === true ? 'yes' : same === false ? 'no' : 'unknown', same === true ? '' : 'the protected value could not be verified after leaving');
   }
   if (claim.files) return result(claim.files.every(n => String(rb.value || '').split(', ').includes(n)) ? 'yes' : 'no', 'read the attached file names after leaving');
@@ -2188,16 +2295,25 @@ async function prove(f, claim, { rb0, late = false }) {
 
 async function fillNode(f, value, ctx) {
   f.value = value;
+  f.ctl.step = `filling ${f.info.label || f.info.kind}`;
   if (await f.ev(DISABLED).catch(() => false)) {
     f.did.push('the page marks this field disabled; touched nothing');
     return prove(f, { blocked: f.did.at(-1) }, ctx);
   }
-  let out = await PROCS[f.info.kind].fill(f, value, ctx);
-  await f.ev(BLUR).catch(e => { out.leaveError = shortWhy(e); });
-  await f.settle(750, 1800);
+  let out;
+  try {
+    out = await PROCS[f.info.kind].fill(f, value, ctx);
+  } catch (error) {
+    if (!f.ctl.reactionNote) throw error;
+    out = {};
+  }
+  f.ctl.step = `waiting for ${f.info.label || f.info.kind} to settle`;
+  await f.leave().catch(e => { out.leaveError = shortWhy(e); });
+  await f.settle();
+  f.ctl.step = `reading ${f.info.label || f.info.kind} back`;
   out = await prove(f, out, ctx);
   const tried = new Set([f.info.kind]);
-  for (let n = PROCS[f.info.kind].next?.(out, f, value); n && f.left() > 2000 && !tried.has(n.kind); n = PROCS[n.kind].next?.(out, f, value)) {
+  for (let n = PROCS[f.info.kind].next?.(out, f, value); !f.ctl.reactionNote && n && f.left() > 0 && !tried.has(n.kind); n = PROCS[n.kind].next?.(out, f, value)) {
     if (await f.ev(DISABLED).catch(() => false)) break;
     tried.add(n.kind);
     out = await tryAs(f, n, value, ctx, out);
@@ -2208,16 +2324,18 @@ async function fillNode(f, value, ctx) {
 async function fillOne(tab, field, ctl, pre) {
   const name = field.name || field.target;
   const isRef = /^(f\d+)?e\d+$/.test(field.target);
+  const available = () => Math.max(1, Math.min(actionMs(tab), ctl.start + CALL_MS - Date.now()));
   let locator, note = '', direct = null;
   // a ref resolved before any field was read: its element, while it is still on the page
-  if (pre && await pre.evaluate(e => e.isConnected).catch(() => false)) direct = pre;
+  if (pre && await capped(pre.evaluate(e => e.isConnected), 'checking the snapshot target', available()).catch(() => false)) direct = pre;
   if (!direct) try {
-    ({ locator } = await tab.targetLocator({ element: field.name, target: field.target }));
-    await locator.waitFor({ state: 'attached', timeout: 1000 });
+    ({ locator } = await capped(tab.targetLocator({ element: field.name, target: field.target }), 'finding the target', available()));
+    if (await capped(locator.count(), 'checking the target matches one field', available()) !== 1)
+      throw new Error('the target no longer points to one field; take another snapshot');
   } catch (e) {
     // a ref from a page that has since been redrawn, or a target given as the field's label text rather than a
     // ref or selector: the field by that label instead, when only one has it
-    locator = await byLabel(tab.page, isRef ? [field.name] : [field.target, field.name]);
+    locator = await capped(byLabel(tab.page, isRef ? [field.name] : [field.target, field.name]), 'finding the field by its label', available());
     if (!locator) {
       if (isRef) throw e;
       throw new Error(`${JSON.stringify(field.target.slice(0, 80))} is not a ref from the snapshot, no element matches it as a selector, ` +
@@ -2226,17 +2344,19 @@ async function fillOne(tab, field, ctl, pre) {
     note = isRef ? ` (${field.target} was gone; found it by its label)` : ' (found by its label)';
   }
   dbg('target', field.target, 'resolved');
-  const h = (await (direct || locator).evaluateHandle(CONTROL_OF)).asElement();
-  const [unreachable, info] = await Promise.all([reach.unreachable(h), h.evaluate(KIND)]);
+  const resolved = direct ? direct.evaluateHandle(CONTROL_OF) : locator.evaluateHandle(CONTROL_OF, undefined, { timeout: available() });
+  const h = (await capped(resolved, 'reaching the current field', available())).asElement();
+  const [unreachable, info] = await Promise.all([reach.unreachable(h), capped(h.evaluate(KIND), 'reading the field kind', available())]);
   if (unreachable) throw new Error(reach.WHY);
   dbg('kind', info.kind, info.tag, info.role, JSON.stringify(info.label));
   // the original target, when it still points at one element
   const again = async () => {
-    if (!locator || await locator.count().catch(() => 0) !== 1) return null;
-    return (await locator.evaluateHandle(CONTROL_OF).catch(() => null))?.asElement() || null;
+    if (!locator || await capped(locator.count(), 'checking the redrawn target', available()).catch(() => 0) !== 1) return null;
+    return (await capped(locator.evaluateHandle(CONTROL_OF, undefined, { timeout: available() }),
+      'reading the redrawn control', available()).catch(() => null))?.asElement() || null;
   };
   const f = await nodeOf(tab, h, ctl, { refind: again, info });
-  if (locator && await locator.evaluate((e, c) => e === c, h).catch(() => false)) f.loc = locator;   // the target is the control
+  if (locator && await sameElement(locator, h, available())) f.loc = locator;
   const value = field.value;
   const ctx = await f.ctx();
   const { peers, rb0, before } = ctx;
@@ -2274,7 +2394,8 @@ async function fillOne(tab, field, ctl, pre) {
   const head = `${name} [${kind}${label && label !== name ? ': ' + JSON.stringify(label) : ''}]${note}: `;
   // a message the field showed before this input is named as such: it is not the page's answer to this value
   const old = errs.filter(e => !fresh.includes(e));
-  const tail = (fresh.length ? `; the form says: ${fresh.map(e => JSON.stringify(e)).join(', ')}` : '') +
+  const tail = (ctl.reactionNote ? `; ${ctl.reactionNote}` : '') +
+               (fresh.length ? `; the form says: ${fresh.map(e => JSON.stringify(e)).join(', ')}` : '') +
                (old.length ? `; the message ${old.map(e => JSON.stringify(e)).join(', ')} was already there before this input` : '') +
                (fx.out.length ? `; the page also changed: ${fx.out.join('; ')}` : '');
   await shadowJudge(f, out, rb0, { identity: f.refound ? [f.refound] : [], opened: fx.opened,
@@ -2296,20 +2417,27 @@ function lineOf({ verdict, head, f, rb, untouched = false, tail = '', error = ''
 async function interruptedLine(field, ctl, error, outOfTime) {
   const f = ctl.root;
   if (!f) return { verdict: 'no', line: lineOf({ verdict: 'no', head: `${field.name || field.target}: `, error, untouched: true }) };
+  if (outOfTime && !f.left()) {
+    const observed = !f.secret && f.lastValue != null ? { status: 'read', value: f.lastValue } : f.lastReading;
+    const rb = observed?.status === 'read' ? observed : { status: 'unread' };
+    return { verdict: 'unknown', line: lineOf({ verdict: 'unknown', head: `${field.name || field.target}: `, f, error, rb,
+      reason: observed ? 'last reading before the stop; the final answer is unconfirmed' : 'take another snapshot to see what landed' }) };
+  }
   const facts = [];
   for (const node of ctl.nodes || []) {
-    const r = await capped(node._h.evaluate(e => ({ connected: e.isConnected, value: e.value ?? e.innerText ?? '' })), 'reading interrupted field', 1000).catch(() => null);
+    const r = await capped(node._h.evaluate(e => ({ connected: e.isConnected, value: e.value ?? e.innerText ?? '' })), 'reading interrupted field', Math.max(1, (ctl.start || Date.now()) + CALL_MS - Date.now())).catch(() => null);
     if (r?.connected) facts.push(`${node.info.label || 'field'} holds ${JSON.stringify(node.secret ? '(hidden)' : r.value)}`);
     if (node !== f && node.did.length) facts.push(`in ${JSON.stringify(node.info.label)}: ${node.did.join('; ')}`);
     for (const move of node.moves.filter(m => m.verb === 'typing')) facts.push(`started typing ${JSON.stringify(move.what)}`);
   }
   const ctx = f.context;
-  const now = await pageState(f.page, f._h, ctx?.peers).catch(() => null);
+  const now = await capped(pageState(f.page, f._h, ctx?.peers), 'checking changes around the interrupted field', Math.max(1, f.left())).catch(() => null);
   const fx = ctx && now ? changes(ctx.before, now).out : [];
   const tail = [...facts, ...fx].map(t => `; ${t}`).join('');
   if (!outOfTime) return { verdict: 'no', line: lineOf({ verdict: 'no', head: `${field.name || field.target}: `, f, error, untouched: true, tail }) };
   // stopped by time part way: what it holds now is read, and nothing is proven either way
-  const rb = await capped(f.read({ late: true }), 'reading interrupted field', EVAL_MS).catch(e => ({ status: 'unread', error: shortWhy(e) }));
+  const left = Math.max(1, (ctl.start || Date.now()) + CALL_MS - Date.now());
+  const rb = await capped(f.read({ late: true }), 'reading interrupted field', left).catch(e => ({ status: 'unread', error: shortWhy(e) }));
   return { verdict: 'unknown', line: lineOf({ verdict: 'unknown', head: `${field.name || field.target}: `, f, error, rb, tail,
                                               reason: 'the tool stopped part way, so what it holds is not proven' }) };
 }
@@ -2343,26 +2471,29 @@ function fillTool(z, tabTool) {
     },
     handle: async (tab, params, response) => {
       const page = tab.page, url = page.url();
+      const start = Date.now(), callDeadline = start + CALL_MS;
       const lines = [], done = [];
       let i = 0, counts = { yes: 0, no: 0, unknown: 0 };
       // refs resolve through the page's record of the model's last snapshot, which reading a field's accessibility
       // tree replaces: every ref is resolved to its element first, before any field is read
       const pre = [];
+      const observationTime = () => Math.max(1, Math.min(actionMs(tab), callDeadline - Date.now()));
       for (const fd of params.fields) {
+        if (Date.now() >= callDeadline) break;
         let h = null;
         if (/^(f\d+)?e\d+$/.test(fd.target)) try {
-          const { locator } = await tab.targetLocator({ element: fd.name, target: fd.target });
-          h = await locator.elementHandle({ timeout: 500 });
+          h = await capped(page.$(`aria-ref=${fd.target}`), 'reading the snapshot target', observationTime());
         } catch { }
         pre.push(h);
       }
       for (; i < params.fields.length; i++) {
         const field = params.fields[i];
         let timer;
-        const ctl = { stopped: false, start: Date.now() };
-        const run = human.on ? human.runField(ctl, Date.now() + FIELD_MS - RESERVE_MS, () => fillOne(tab, field, ctl, pre[i])) : fillOne(tab, field, ctl, pre[i]);
+        const callStart = start;
+        const ctl = { stopped: false, start: callStart, reaction: watchReaction(page) };
+        const run = human.on ? human.runField(ctl, callDeadline, () => fillOne(tab, field, ctl, pre[i])) : fillOne(tab, field, ctl, pre[i]);
         run.catch(() => {});
-        const cap = new Promise((_, no) => { timer = setTimeout(() => { ctl.stopped = true; no(new Error(`TIMEOUT after ${FIELD_MS / 1000}s`)); }, FIELD_MS); });
+        const cap = new Promise((_, no) => { timer = setTimeout(() => { ctl.stopped = true; no(Object.assign(new Error('TOOL_CALL_TIMEOUT'), { code: 'TOOL_CALL_TIMEOUT' })); }, Math.max(1, callDeadline - Date.now())); });
         try {
           const r = await Promise.race([run, cap]);
           counts[r.verdict]++;
@@ -2372,16 +2503,18 @@ function fillTool(z, tabTool) {
           if (r.blocker) { lines.push(`Stopped: dialog ${JSON.stringify(r.blocker)} is in the way.`); i++; break; }
         } catch (e) {
           const msg = String(e.message || e).split('\n')[0].slice(0, 200);
-          if (msg.startsWith('TIMEOUT')) {
-            await Promise.race([run.catch(() => {}), sleep(ACTION_MS + 1000)]);
-          }
-          const cut = await interruptedLine(field, ctl, msg, msg.startsWith('TIMEOUT') || ctl.stopped || /time budget exhausted/.test(msg));
+          const fieldTimeout = e.code === 'TOOL_CALL_TIMEOUT' || Date.now() >= callDeadline;
+          const detail = ctl.inputTimeout || (e.code === 'INPUT_TIMEOUT' ? e.message : fieldTimeout
+            ? `The per-call time limit ran out while ${ctl.step || 'working on the field'} (${field.name || field.target}). Read the page, then try a key press, a click at the visible coordinates, or put the text in whole.`
+            : msg);
+          const cut = await interruptedLine(field, ctl, detail,
+            fieldTimeout || ctl.stopped || /time budget exhausted/.test(msg));
           counts[cut.verdict]++;
           lines.push(cut.line);
-          if (msg.startsWith('TIMEOUT')) {
-            lines.push('Stopped: the tool stopped acting on that field part way; look at what it shows.'); i++; break;
+          if (fieldTimeout) {
+            lines.push('Stopped at the per-call time limit; read the page, then try a key press, a click at the visible coordinates, or put the text in whole.'); i++; break;
           }
-        } finally { clearTimeout(timer); }
+        } finally { clearTimeout(timer); ctl.reaction.dispose(); }
         if (tab.modalStates().length) { lines.push('A dialog opened: stopped here.'); i++; break; }
         if (page.url() !== url) { lines.push(`The page moved to ${page.url()}: stopped here.`); i++; break; }
       }
@@ -2389,18 +2522,23 @@ function fillTool(z, tabTool) {
       if (rest.length) lines.push(`Not attempted: ${rest.join(', ')}`);
       // what later fields did to earlier ones: each one that was ok is read once more
       // (and errors the field shows only now: a check the page ran after it was left, or when a later field was)
-      const rechecked = await Promise.all(done.filter(r => r.verdict === 'yes').map(async r => ({ r, again: await prove(r.f, r.out, { rb0: r.rb0, late: true }) })));
+      const remaining = () => Math.max(1, callDeadline - Date.now());
+      const rechecked = Date.now() < callDeadline ? await capped(Promise.all(done.filter(r => r.verdict === 'yes')
+        .map(async r => ({ r, again: await prove(r.f, r.out, { rb0: r.rb0, late: true }) }))),
+        'reading completed fields again', remaining()).catch(() => []) : [];
       for (const { r, again } of rechecked) {
-        const state = await pageState(page, r.f._h, r.f.context.peers);
+        if (Date.now() >= callDeadline) break;
+        const state = await capped(pageState(page, r.f._h, r.f.context.peers), 'checking changes around the field', remaining()).catch(() => null);
+        if (!state) break;
         // a list counts against the field only when it was already open when the field was left
         const left = r.f.leftState;
         const fx = changes(r.f.context.before, left ? { ...state, options: state.options.filter(o => left.options.includes(o)) } : state,
                            again.rb?.errors || []);
-        const blocker = await capped(r.f._h.evaluate(inPage(e => D.blockingDialog(e))), 'reading blocking dialog').catch(() => null);
-        await shadowJudge(r.f, again, r.rb0, { identity: r.f.refound ? [r.f.refound] : [],
+        const blocker = await capped(r.f._h.evaluate(inPage(e => D.blockingDialog(e))), 'reading blocking dialog', remaining()).catch(() => null);
+        await capped(shadowJudge(r.f, again, r.rb0, { identity: r.f.refound ? [r.f.refound] : [],
           opened: fx.opened, unread: fx.unread, blocker,
           fresh: (again.rb?.errors || []).filter(e => !(r.rb0.errors || []).includes(e)),
-          invalid: !!again.rb?.invalid && !r.rb0.invalid }, 'recheck');
+          invalid: !!again.rb?.invalid && !r.rb0.invalid }, 'recheck'), 'checking the last field reading', remaining()).catch(() => {});
         if (again.verdict === r.verdict && shows(again.rb) === shows(r.out.rb)) continue;
         counts.yes--; counts[again.verdict]++;
         r.verdict = again.verdict;
@@ -2410,7 +2548,8 @@ function fillTool(z, tabTool) {
       // model's refs still point at their elements
       if (tab.formwrightTreeRead) {
         tab.formwrightTreeRead = false;
-        await capped(page.ariaSnapshot({ mode: 'ai' }), 'taking the snapshot again', 10000).catch(e => { dbg('resnapshot', String(e)); lines.push('The final snapshot could not be read; take a new snapshot before using its references.'); });
+        const ms = observationTime();
+        await capped(page.ariaSnapshot({ mode: 'ai', timeout: ms }), 'taking the snapshot again', ms).catch(e => { dbg('resnapshot', String(e)); lines.push('The final snapshot could not be read; take a new snapshot before using its references.'); });
       }
       const side = done.filter(r => r.changed).length;
       response.formwrightOutcomes = params.fields.map((_, at) => {

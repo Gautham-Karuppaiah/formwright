@@ -1,4 +1,4 @@
-"""formwright_fill on a field that runs out of time (tests/pages/search_list.html with a 4 s field cap): the reply
+"""formwright_fill on a tool call that reaches its limit (tests/pages/search_list.html with a 4 s tool-call limit): the reply
 still says what the tool tried before it stopped, so the model does not start from nothing.
 Needs a browser: FORMWRIGHT_BROWSER_TESTS=1.
 """
@@ -26,14 +26,14 @@ class TimeoutFacts(unittest.TestCase):
                                                             "name": "Field of Study", "value": "Zoology"}]})]
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                cls.out = asyncio.run(session(calls, tmp, env={"FORMWRIGHT_FILL_FIELD_MS": "4000"}))
+                cls.out = asyncio.run(session(calls, tmp, env={"TOOL_LIMIT_MS": "4000"}))
         finally:
             srv.shutdown()
         cls.line = next((l for l in cls.out[-1].splitlines() if l.startswith("NOT DONE Field of Study")), cls.out[-1])
         print(cls.line, file=sys.stderr)
 
-    def test_a_field_out_of_time_says_what_it_tried(self):
-        self.assertRegex(self.line, r"TIMEOUT|time budget exhausted")
+    def test_a_tool_call_limit_says_what_it_tried(self):
+        self.assertRegex(self.line, r"per-call time limit|Time ran out")
         self.assertRegex(self.line, r"before that it .*typed")
 
 

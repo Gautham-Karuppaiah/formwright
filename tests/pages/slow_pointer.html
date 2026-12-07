@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Application on a page with expensive mousemove handlers</title>
+<style>
+  body { margin: 80px 0 0 320px; font: 16px sans-serif; }
+  label { display: block; margin: 26px 0; }
+  input { display: block; width: 24em; }
+</style>
+<h1>Contact details</h1>
+<label>Full name <input id="name" autocomplete="name"></label>
+<label>Email <input id="email" type="email" autocomplete="email"></label>
+<label>Phone <input id="phone" type="tel" autocomplete="tel"></label>
+<button type="button" id="continue">Continue</button>
+<p role="status" id="status"></p>
+<script src="time_scale.js"></script>
+<script>
+  const delay = practiceMilliseconds(+(new URLSearchParams(location.search).get('mouse') ?? 170));
+  document.documentElement.dataset.moves = 0;
+  addEventListener('mousemove', () => {
+    const end = performance.now() + delay;
+    while (performance.now() < end) {}
+    document.documentElement.dataset.moves++;
+  });
+  document.getElementById('continue').onclick = () => {
+    document.getElementById('status').textContent = 'Contact details recorded';
+  };
+</script>

@@ -63,11 +63,11 @@ class TimeoutWording(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.got = fills("search_list.html", {"fos": [(r'textbox "Field of Study', "Field of Study", "Zoology")]},
-                        env={"FORMWRIGHT_FILL_FIELD_MS": "4000"})
+                        env={"TOOL_LIMIT_MS": "4000"})
 
-    def test_a_field_out_of_time_is_read_and_unsure(self):
+    def test_a_tool_call_limit_is_read_and_unsure(self):
         l = line(self.got["fos"][0], "Field of Study")
-        self.assertRegex(l, r"TIMEOUT|time budget exhausted")
+        self.assertRegex(l, r"per-call time limit|Time ran out")
         self.assertTrue(l.startswith("UNSURE "), l)
         self.assertRegex(l, r"; now (holds|shows|is empty|its box reads)")
 

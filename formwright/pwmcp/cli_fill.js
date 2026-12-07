@@ -24,13 +24,16 @@ function fields(argv) {
 
 function script(list) {
   const src = name => fs.readFileSync(path.join(__dirname, name), 'utf8');
-  const env = { FORMWRIGHT_FILL_FIELD_MS: process.env.FORMWRIGHT_FILL_FIELD_MS || '' };
+  const env = { TOOL_LIMIT_MS: process.env.TOOL_LIMIT_MS || '', MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT || '' };
   return `async page => {
 const process = { env: ${JSON.stringify(env)}, stderr: { write() {} } };
 const mods = {};
 const load = (name, body) => { const module = { exports: {} }; body(module, n => mods[n.replace('./', '')]); mods[name] = module.exports; };
 load('notes', (module, require) => {
 ${src('notes.js')}
+});
+load('tool_limit', (module, require) => {
+${src('tool_limit.js')}
 });
 load('fill', (module, require) => {
 ${src('fill.js')}

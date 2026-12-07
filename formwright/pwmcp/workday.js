@@ -133,10 +133,14 @@ async function run(page, request, secrets = {}) {
       const log = step => dir && fs.appendFileSync(path.join(dir, 'steps.jsonl'), JSON.stringify({at: new Date().toISOString(), action: request.action, ...step}) + '\n');
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), stopAfter);
-      const running = direct.run(page, request, log, controller.signal).catch(error => {
+      // From three quarters of the limit the filler starts no new field and replies with what is left, so a
+      // long page ends in a reply the caller can continue from, never in a cut-off call.
+      const wrapUp = new AbortController();
+      const wrapTimer = setTimeout(() => wrapUp.abort(), limit * 0.75);
+      const running = direct.run(page, request, log, controller.signal, wrapUp.signal).catch(error => {
         if (controller.signal.aborted) return {error: `This Workday call ran past the ${Math.round(limit / 1000)} second per-call limit. Read the page before continuing.`};
         throw error;
-      }).finally(() => { clearTimeout(timeout); pendingCommands.delete(page); });
+      }).finally(() => { clearTimeout(timeout); clearTimeout(wrapTimer); pendingCommands.delete(page); });
       pendingCommands.set(page, running);
       result = await running;
       log({done: true, result: JSON.stringify(result).slice(0, 4000)});

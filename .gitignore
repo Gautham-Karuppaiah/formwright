@@ -13,3 +13,22 @@ bench/runs/
 bench/site/node_modules/
 bench/site/dist/
 .claude/settings.local.json
+
+# Local, personal, and private-repo paths (never commit to public repo)
+/profile.yaml
+/*.pdf
+/personal/
+/data/
+/logs/
+/attic/
+/tasks/
+/docs/
+/examples/
+/tools/
+/formwright_private/
+/formwright_legacy
+/HANDOFF.md
+/AGENTS.md
+/CLAUDE.md
+/CAPABILITIES.md
+tests/scratch/

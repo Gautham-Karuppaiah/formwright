@@ -10,9 +10,11 @@ with FORMWRIGHT_MCP_TOOLS=formwright_fill it also gets the fill tool as the `for
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -87,23 +89,6 @@ and prints the file's path; read it when you need to see the page.
 """
 
 
-FILL_CLI = Path(__file__).parent / "pwmcp" / "cli_fill.js"
-CLI_FILL = "formwright_fill" in (os.environ.get("FORMWRIGHT_MCP_TOOLS") or "").split(",")
-
-
-def _fill_bin():
-    """A folder holding the formwright-fill command, and the command's help text for the model."""
-    b = CLI_DIR / "fwbin"
-    b.mkdir(parents=True, exist_ok=True)
-    if WINDOWS:
-        (b / "formwright-fill.cmd").write_text(f'@node "{FILL_CLI}" %*\r\n')
-    else:
-        (b / "formwright-fill").write_text(f'#!/bin/sh\nexec node "{FILL_CLI}" "$@"\n')
-        (b / "formwright-fill").chmod(0o755)
-    text = subprocess.run([exe("node"), str(FILL_CLI), "--help"], capture_output=True, text=True, check=True).stdout
-    return b, text.strip()
-
-
 def _cli():
     """The CLI's bin folder and its skill text (references pointing at their real files), installed on first use."""
     with _cli_lock:
@@ -163,7 +148,7 @@ def prompt(url, mail_url, pdf):
 NO_NOTES = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
 
 
-def _drive(cmd, d, model, timeout, env=None, stream="plain.jsonl"):
+def _drive(cmd, d, model, timeout, env=None, stream="plain.jsonl", *, progress=None, cancelled=None, status_fmt=None):
     """Run one claude -p browser session in folder d: stream to d/<stream>, band status while it runs, its usage
     row in d/data/llm-usage.jsonl. Returns {state, note, turns, rc, seconds, usd}."""
     from .bench import jobstatus
@@ -172,21 +157,39 @@ def _drive(cmd, d, model, timeout, env=None, stream="plain.jsonl"):
     t0 = time.time()
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
     with open(d / stream, "w", encoding="utf-8") as out, open(d / "child.log", "a", encoding="utf-8") as err:
-        p = subprocess.Popen(cmd, cwd=d, stdout=out, stderr=err, stdin=subprocess.DEVNULL, **group,
-                             env={**os.environ, **NO_NOTES, **(env or {})})
+        # A continuation can exceed Linux's per-argument size. Claude print mode reads the same prompt from stdin.
+        with tempfile.TemporaryFile() as prompt_file:
+            stdin = subprocess.DEVNULL
+            if len(cmd) >= 3 and Path(cmd[0]).stem == "claude" and cmd[1] == "-p":
+                prompt_file.write(cmd[2].encode("utf-8"))
+                prompt_file.seek(0)
+                cmd = cmd[:2] + cmd[3:]
+                stdin = prompt_file
+            p = subprocess.Popen(cmd, cwd=d, stdout=out, stderr=err, stdin=stdin, **group,
+                                 env={**os.environ, **NO_NOTES, **(env or {})})
         while True:
             try:
                 rc = p.wait(timeout=5)
                 break
             except subprocess.TimeoutExpired:
                 pass
-            calls = (d / stream).read_text(encoding="utf-8").count('"type":"tool_use"')
-            status(f"{d.name}: {calls} browser calls, {round(time.time() - t0)}s")
+            if cancelled and cancelled():
+                with contextlib.suppress(ProcessLookupError):
+                    _kill_tree(p)
+                rc = "cancelled"
+                break
+            s = (d / stream).read_text(encoding="utf-8")
+            calls = s.count('"type":"tool_use"')
+            secs = round(time.time() - t0)
+            status(status_fmt(calls, secs) if status_fmt else f"{d.name}: {calls} browser calls, {secs}s")
+            if progress:
+                last = re.findall(r'"type":"tool_use","id":"[^"]*","name":"mcp__\w+?__(\w+)"', s[-20000:])
+                progress(calls, secs, last[-1] if last else None)
             if time.time() - t0 > timeout:
                 _kill_tree(p)
                 rc = "timeout"
                 break
-    res = None
+    res, reset = None, None
     for line in (d / stream).read_text(encoding="utf-8").splitlines():
         try:
             m = json.loads(line)
@@ -194,6 +197,10 @@ def _drive(cmd, d, model, timeout, env=None, stream="plain.jsonl"):
             continue
         if m.get("type") == "result":
             res = m
+        elif m.get("type") == "rate_limit_event":
+            info = m.get("rate_limit_info") or {}
+            if info.get("status") == "rejected" and isinstance(info.get("resetsAt"), (int, float)):
+                reset = info["resetsAt"]
     job = {"state": None, "note": "", "turns": None, "rc": rc, "seconds": round(time.time() - t0), "usd": None}
     if res:
         u = res.get("usage") or {}
@@ -211,10 +218,13 @@ def _drive(cmd, d, model, timeout, env=None, stream="plain.jsonl"):
             job["state"], job["note"], job["why"] = so.get("end"), so.get("note") or "", so.get("why")
         else:
             # an API error still ends with subtype "success"; the error names what happened
+            text = str(res.get("result") or "").strip()[:400]
             kind = (res.get("api_error") or "error") if res.get("is_error") else res.get("subtype")
-            job["note"] = f"{kind}: {str(res.get('result') or '')[:400]}"
+            job["note"] = text if kind in (None, "success") else f"{kind}: {text}" if text else kind
         if res.get("is_error") and res.get("api_error") == "usage_limit_reached":
             job["usage_limit"] = str(res.get("result") or "usage limit reached")
+            if reset:
+                job["usage_reset"] = reset
     return job
 
 
@@ -267,12 +277,8 @@ def _cmd(text, model, mcp_args, budget, submit=False, settings=None, grep=False,
     if SERVER == "cli":
         skill = _cli()[1]
         allowed = ["Bash(playwright-cli:*)", "Read", "Grep", "Glob"]
-        extra = ""
-        if CLI_FILL:
-            allowed.append("Bash(formwright-fill:*)")
-            extra = "\n\n## formwright-fill: filling form fields\n\n" + _fill_bin()[1] + "\n"
         tools = ["--tools", "Bash,Read,Grep,Glob", "--strict-mcp-config", "--allowedTools", *allowed]
-        return _claude(text, model, system + CLI_NOTE + extra + "\n" + skill, tools, budget, submit)
+        return _claude(text, model, system + CLI_NOTE + "\n" + skill, tools, budget, submit)
     mcp = {"mcpServers": {"pw": pw or _pw_entry(mcp_args, mcp_env)}}
     tools = ["--tools", "Grep" if grep else "", "--mcp-config", json.dumps(mcp), "--strict-mcp-config",
              "--allowedTools", "mcp__pw", *(["Grep"] if grep else [])]
@@ -309,7 +315,7 @@ def run(url, model, d, mail_url, timeout, submit=False):
             {"browser": {"browserName": "chromium", "launchOptions": {"channel": "chrome", "headless": True}}}))
         bin_ = _cli()[0]
         try:
-            path = [str(bin_), *([str(CLI_DIR / "fwbin")] if CLI_FILL else []), os.environ.get("PATH", "")]
+            path = [str(bin_), os.environ.get("PATH", "")]
             job = _drive(cmd, d, model, timeout, {"PATH": os.pathsep.join(path)})
         finally:
             cli = [str(bin_ / "playwright-cli.cmd")] if WINDOWS else [str(bin_ / "playwright-cli")]

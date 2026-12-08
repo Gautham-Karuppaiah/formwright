@@ -142,6 +142,12 @@ for (const tool of tools.browserTools) {
         } catch (e) {
           process.stderr.write(`Progress observation could not be recorded: ${e.code || e.name}\n`);
         }
+      } else if (process.env.FORMWRIGHT_PROGRESS_FILE) {
+        try {
+          const mutation = !['readOnly', 'assertion'].includes(tool.schema.type) && tool.schema.name !== 'browser_wait_for';
+          require('node:fs').appendFileSync(process.env.FORMWRIGHT_PROGRESS_FILE,
+            JSON.stringify({ tool: tool.schema.name, mutation }) + '\n');
+        } catch {}
       }
     }
   };

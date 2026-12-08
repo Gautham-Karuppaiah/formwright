@@ -212,7 +212,7 @@ if __name__ == "__main__":
     if os.environ.get("FORMWRIGHT_SESSION_CONTROL"):
         control = json.loads(Path(os.environ["FORMWRIGHT_SESSION_CONTROL"]).read_text())
     model_loop = None
-    if control.get("progress_file"):
+    if control.get("progress_file") and control.get("stall_mode") != "off":
         # This file is also an executable hook, outside package import resolution.
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         from formwright.stall import poll

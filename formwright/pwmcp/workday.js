@@ -1,15 +1,9 @@
 'use strict';
 const path = require('path');
-const { spawn } = require('child_process');
 const fs = require('fs');
-const readline = require('readline');
 const human = require('./human');
 const { TOOL_CALL_MS } = require('./tool_limit');
-const root = path.resolve(__dirname, '../..');
-const fill = path.join(root, 'docs/workday/local/fill');
-const { execute } = require(path.join(fill, 'browser_commands'));
-const visible = require(path.join(fill, 'visible'));
-const direct = require(path.join(fill, 'direct'));
+const direct = require('./workday_direct');
 const logged = new WeakSet();
 const pendingCommands = new WeakMap();
 const inventories = new WeakMap();
@@ -42,75 +36,6 @@ function logNetwork(page) {
   page.on('framenavigated', f => { if (f === page.mainFrame()) fs.appendFileSync(file, JSON.stringify({at: new Date().toISOString(), event: 'navigated', url: f.url().slice(0, 300)}) + '\n'); });
 }
 
-async function browserCommand(page, {command, timeoutMs}, advance) {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return {timedOut: true};
-  if (pendingCommands.has(page)) return {error: 'A previous browser action is still finishing.'};
-  const controller = new AbortController();
-  let timer;
-  const timeout = new Promise(resolve => {
-    timer = setTimeout(() => {
-      resolve({timedOut: true});
-      controller.abort();
-    }, timeoutMs);
-  });
-  // An already submitted browser call may still be in flight. Keep the page
-  // reserved until it returns so a newer command cannot overtake it.
-  const running = human.withStopSignal(controller.signal, () => execute(command, {
-    live: {page}, cfg: {pageFill: true, field: ''}, human, advance, signal: controller.signal,
-  })).finally(() => pendingCommands.delete(page));
-  pendingCommands.set(page, running);
-  try {
-    return await Promise.race([running, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function exchange(page, request, secrets) {
-  const host = new URL(page.url()).hostname;
-  if (!(host.endsWith('.myworkdayjobs.com') || host.endsWith('.myworkday.com')))
-    throw Error('Workday application page required');
-  visible.trackPointer(page);
-  await human.install(page, secrets);
-  if (!logged.has(page)) {
-    logNetwork(page);
-    logged.add(page);
-  }
-  const advance = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const localPython = path.join(root, '.venv/bin/python');
-  const child = spawn(process.env.FORMWRIGHT_PYTHON || (fs.existsSync(localPython) ? localPython : 'python3'), [path.join(fill, 'formwright_bridge.py')], {stdio: ['pipe', 'pipe', 'pipe']});
-  let errors = '';
-  child.on('error', error => { errors += error.message; });
-  child.stdin.on('error', error => { errors += error.message; });
-  child.stderr.on('data', data => { errors = (errors + data).slice(-4000); });
-  child.stdin.write(JSON.stringify(request) + '\n');
-  try {
-    for await (const line of readline.createInterface({input: child.stdout, crlfDelay: Infinity})) {
-      const message = JSON.parse(line);
-      if ('result' in message) {
-        if (errors) console.error(errors);
-        return message.result;
-      }
-      if (!message.command) throw Error('invalid Workday bridge response');
-      let result;
-      const began = Date.now();
-      try {
-        result = await browserCommand(page, message, advance);
-      } catch (e) { result = {error: e.message}; }
-      if (process.env.FORMWRIGHT_WORKDAY_LOG) {
-        const c = message.command;
-        fs.appendFileSync(path.join(process.env.FORMWRIGHT_WORKDAY_LOG, 'steps.jsonl'), JSON.stringify({at: new Date().toISOString(), action: request.action, cmd: c.cmd,
-          kind: c.kind, field: c.field, move: typeof c.move === 'string' ? c.move : c.move && JSON.stringify(c.move).slice(0, 160), ms: Date.now() - began,
-          settled: result?.settle?.settled, timedOut: result?.timedOut,
-          view: c.cmd === 'visible-read' && c.kind === 'prompt' ? JSON.stringify(result?.visible ?? result).slice(0, 400) : undefined,
-          error: result?.error}) + '\n');
-      }
-      child.stdin.write(JSON.stringify(result) + '\n');
-    }
-    throw Error('Workday bridge exited: ' + errors.slice(-1000));
-  } finally { child.stdin.end(); child.kill(); }
-}
-
 async function run(page, request, secrets = {}) {
   try {
     // The call stops itself before the client's per-call limit, so the model gets this reply (and the page lock
@@ -123,30 +48,27 @@ async function run(page, request, secrets = {}) {
       history = {url: page.url(), aliases: {}};
       inventories.set(page, history);
     }
-    let result;
-    if (process.env.FORMWRIGHT_WORKDAY_OLD === '1') result = await exchange(page, {...request, aliases: history.aliases}, secrets);
-    else {
-      const host = new URL(page.url()).hostname;
-      if (!(host.endsWith('.myworkdayjobs.com') || host.endsWith('.myworkday.com'))) throw Error('Workday application page required');
-      await human.install(page, secrets);
-      if (!logged.has(page)) { logNetwork(page); logged.add(page); }
-      const dir = process.env.FORMWRIGHT_WORKDAY_LOG;
-      const log = step => dir && fs.appendFileSync(path.join(dir, 'steps.jsonl'), JSON.stringify({at: new Date().toISOString(), action: request.action, ...step}) + '\n');
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), stopAfter);
-      // From three quarters of the limit the filler starts no new field and replies with what is left, so a
-      // long page ends in a reply the caller can continue from, never in a cut-off call.
-      const wrapUp = new AbortController();
-      const wrapTimer = setTimeout(() => wrapUp.abort(), limit * 0.75);
-      const running = direct.run(page, request, log, controller.signal, wrapUp.signal).catch(error => {
-        if (error.code === 'INPUT_TIMEOUT') return {error: error.message};
-        if (controller.signal.aborted) return {error: `This Workday call ran past the ${Math.round(limit / 1000)} second per-call limit. Read the page before continuing.`};
-        throw error;
-      }).finally(() => { clearTimeout(timeout); clearTimeout(wrapTimer); pendingCommands.delete(page); });
-      pendingCommands.set(page, running);
-      result = await running;
-      log({done: true, result: JSON.stringify(result).slice(0, 4000)});
-    }
+    const host = new URL(page.url()).hostname;
+    if (!(host.endsWith('.myworkdayjobs.com') || host.endsWith('.myworkday.com')))
+      return {error: `Open the Workday application first (current page: ${page.url()}).`};
+    await human.install(page, secrets);
+    if (!logged.has(page)) { logNetwork(page); logged.add(page); }
+    const dir = process.env.FORMWRIGHT_WORKDAY_LOG;
+    const log = step => dir && fs.appendFileSync(path.join(dir, 'steps.jsonl'), JSON.stringify({at: new Date().toISOString(), action: request.action, ...step}) + '\n');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), stopAfter);
+    // From three quarters of the limit the filler starts no new field and replies with what is left, so a
+    // long page ends in a reply the caller can continue from, never in a cut-off call.
+    const wrapUp = new AbortController();
+    const wrapTimer = setTimeout(() => wrapUp.abort(), limit * 0.75);
+    const running = direct.run(page, request, log, controller.signal, wrapUp.signal).catch(error => {
+      if (error.code === 'INPUT_TIMEOUT') return {error: error.message};
+      if (controller.signal.aborted) return {error: `This Workday call ran past the ${Math.round(limit / 1000)} second per-call limit. Read the page before continuing.`};
+      throw error;
+    }).finally(() => { clearTimeout(timeout); clearTimeout(wrapTimer); pendingCommands.delete(page); });
+    pendingCommands.set(page, running);
+    const result = await running;
+    log({done: true, result: JSON.stringify(result).slice(0, 4000)});
     const items = result.inventory || (request.action === 'read' ? result.fields : []);
     if (result.page && Array.isArray(items)) {
       const aliases = history.aliases[result.page] ??= Object.create(null);
@@ -160,7 +82,9 @@ async function run(page, request, secrets = {}) {
     if (process.env.FORMWRIGHT_WORKDAY_LOG)
       fs.appendFileSync(path.join(process.env.FORMWRIGHT_WORKDAY_LOG, 'steps.jsonl'), JSON.stringify({at: new Date().toISOString(),
         action: request.action, error: String(error?.stack || error).slice(0, 2000)}) + '\n');
-    return {error: 'Open the Workday application, close any pop-up, and read the page again before resending answers.'};
+    let url = '';
+    try { url = page.url(); } catch {}
+    return {error: `Workday ${request.action} failed${url ? ` on ${url}` : ''}: ${error?.message || String(error)}`};
   }
 }
 

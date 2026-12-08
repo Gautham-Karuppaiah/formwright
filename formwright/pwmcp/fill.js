@@ -2159,6 +2159,7 @@ function oldReasonClass(out) {
 
 // Extra observations belong to the shadow reading, never to the old verdict or reply.
 async function shadowJudge(f, out, before, page, phase) {
+  if (!process.env.FORMWRIGHT_JUDGE_LOG) return;
   const facts = factsOf(out, f);
   const after = { ...out.rb, type: f.info.type, many: f.info.many, label: f.info.label };
   if (facts.secret && after.status === 'read') after.secretMatches = await capped(f._h.evaluate((e, expected) =>
@@ -2396,6 +2397,7 @@ async function fillOne(tab, field, ctl, pre) {
   const head = `${name} [${kind}${label && label !== name ? ': ' + JSON.stringify(label) : ''}]${note}: `;
   // a message the field showed before this input is named as such: it is not the page's answer to this value
   const old = errs.filter(e => !fresh.includes(e));
+  if (ctl.inputNotes?.length) f.did.push(...ctl.inputNotes.splice(0));
   const tail = (ctl.reactionNote ? `; ${ctl.reactionNote}` : '') +
                (fresh.length ? `; the form says: ${fresh.map(e => JSON.stringify(e)).join(', ')}` : '') +
                (old.length ? `; the message ${old.map(e => JSON.stringify(e)).join(', ')} was already there before this input` : '') +
@@ -2419,6 +2421,7 @@ function lineOf({ verdict, head, f, rb, untouched = false, tail = '', error = ''
 async function interruptedLine(field, ctl, error, outOfTime) {
   const f = ctl.root;
   if (!f) return { verdict: 'no', line: lineOf({ verdict: 'no', head: `${field.name || field.target}: `, error, untouched: true }) };
+  if (ctl.inputNotes?.length) f.did.push(...ctl.inputNotes.splice(0));
   if (outOfTime && !f.left()) {
     const observed = !f.secret && f.lastValue != null ? { status: 'read', value: f.lastValue } : f.lastReading;
     const rb = observed?.status === 'read' ? observed : { status: 'unread' };

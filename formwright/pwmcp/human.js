@@ -144,15 +144,20 @@ async function browserCall(page, fn) {
   const s = states.get(page);
   const call = fn();
   let timer, stop;
-  const signal = scope.getStore()?.signal;
+  const store = scope.getStore();
+  const signal = store?.signal;
   try {
     return await Promise.race([call, new Promise((_, reject) => {
       stop = () => {
-        // A dispatched event cannot be recalled. Do not let another input overtake it.
-        const pending = call.catch(() => {}).finally(() => {
-          if (s.pending === pending) s.pending = null;
-        });
-        s.pending = pending;
+        // Only a dispatched input event (action.inFlight) cannot be recalled; non-mutating reads/moves
+        // must not set s.pending or block personFirst fallback and subsequent calls.
+        const settled = call.catch(() => {});
+        if (store?.action?.inFlight) {
+          const pending = settled.finally(() => {
+            if (s.pending === pending) s.pending = null;
+          });
+          s.pending = pending;
+        }
         reject(new InputTimeout());
       };
       const remaining = Math.min(left(), MCP_ACTION_MS);
@@ -389,8 +394,8 @@ async function putWhole(page, h, nativeFill, value, options) {
   stage('putting the text in whole');
   const began = performance.now();
   const nativeOptions = opts(options);
-  action.inFlight = true;
   if (h.ownerFrame && !await browserCall(page, () => h.evaluate(e => e.isConnected))) throw new Error('element is detached');
+  action.inFlight = true;
   await browserCall(page, () => nativeFill.call(h, value, nativeOptions));
   action.inFlight = false;
   action.pressed.push('The text was put in whole');
@@ -603,7 +608,9 @@ module.exports = {
     return operation(page, async action => {
       await move(page, x, y);
       stage('scrolling');
+      action.inFlight = true;
       await browserCall(page, () => page.mouse.wheel(0, dy));
+      action.inFlight = false;
       action.pressed.push('The wheel was turned');
     });
   },

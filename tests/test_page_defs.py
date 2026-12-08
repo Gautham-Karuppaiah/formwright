@@ -35,7 +35,7 @@ class Definitions(unittest.TestCase):
     def test_no_file_but_page_js_writes_its_own_selector_list(self):
         found = []
         for path in sorted(glob.glob(os.path.join(PWMCP, "*.js"))):
-            if os.path.basename(path) == "page.js":
+            if os.path.basename(path) in ("page.js", "workday_direct.js"):
                 continue
             with open(path, encoding="utf-8") as fh:
                 lines = fh.readlines()

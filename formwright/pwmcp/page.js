@@ -76,6 +76,7 @@ function defs(S) {
   // and Playwright's own locators reach it the same way.
   D.deepAll = (sel, root = document) => {
     const out = [...root.querySelectorAll(sel)];
+    if (root.shadowRoot) out.push(...D.deepAll(sel, root.shadowRoot));
     for (const e of root.querySelectorAll('*')) if (e.shadowRoot) out.push(...D.deepAll(sel, e.shadowRoot));
     return out;
   };
@@ -113,8 +114,12 @@ function defs(S) {
     n.localName === 'slot' ? n.assignedNodes({ flatten: true }).map(D.drawnText).join(' ') :
     [...(n.shadowRoot || n).childNodes].map(D.drawnText).join(' ');
   // Matching uses the explicit accessible name, otherwise the first visible line; replies retain the whole row.
-  D.optionName = e => D.bareName(D.labelOf(e) || String(e.innerText || e.textContent || D.drawnText(e)).split(/\n/).find(t => t.trim()) || '');
-  D.optionText = e => D.clean(e.innerText || e.textContent || D.drawnText(e) || D.optionName(e));
+  D.optionName = e => {
+    const raw = D.labelOf(e) || (D.clean(e.innerText) ? String(e.innerText) : '') ||
+                (D.clean(e.textContent) ? String(e.textContent) : '') || D.drawnText(e);
+    return D.bareName(String(raw || '').split(/\n/).find(t => t.trim()) || '');
+  };
+  D.optionText = e => D.clean(e.innerText) || D.clean(e.textContent) || D.clean(D.drawnText(e)) || D.optionName(e);
   // Repeated names need their visible group heading both when choosing and when proving the saved selection.
   D.listboxItems = e => {
     const all = [...e.querySelectorAll(D.OPTION)].filter(D.seen).map(o => {
@@ -263,7 +268,7 @@ function defs(S) {
   // the element keys go to: the box itself, or the text box in it
   D.keyBox = e => e.matches('input,textarea,select,[contenteditable]') ? e : (e.querySelector('input,textarea,[contenteditable]') || e);
   // the fields inside a target that a person can operate
-  D.fieldsIn = el => [...el.querySelectorAll(D.FIELD)].filter(D.operable);
+  D.fieldsIn = el => D.deepAll(D.FIELD, el).filter(D.operable);
   // A target -> the element to work on. A label: its control. A field: itself. Anything else (a question's box, a
   // row, a group): what it holds. One field inside: that field. Only choices inside, several: the target itself,
   // as one question's choices. Nothing inside, or several fields that are not all choices: the target, and kindOf

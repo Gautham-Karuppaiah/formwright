@@ -32,17 +32,25 @@ const KIND = inPage(el => D.kindOf(el));
 const ITEMS = inPage((el, arg) => {
   const { mark = null, before = null, head = null, prior = null } = arg || {};
   const box = D.popupOwner(el);
-  const roots = [];
+  const roots = [], rootSet = new Set();
   for (const a of ['aria-controls', 'aria-owns'])
     for (const id of (box.getAttribute(a) || '').split(/\s+/).filter(Boolean)) {
-      const d = D.byId(box, id); if (d) roots.push(d); }
+      const d = D.byId(box, id);
+      if (d && !rootSet.has(d)) { rootSet.add(d); roots.push(d); }
+    }
+  const itemSet = new Set();
   let items = [];
-  for (const r of roots) items.push(...r.querySelectorAll(D.OPTION));
+  for (const r of roots) for (const o of D.deepAll(D.OPTION, r)) if (!itemSet.has(o)) { itemSet.add(o); items.push(o); }
   // shown to a person: a list kept in the page but hidden (visibility, opacity) until opened is not open
   items = items.filter(D.seen);
   const own = items.length > 0;
-  if (!own) items = [...D.deepAll(D.OPTION)].filter(D.seen);
+  if (!own) items = [...new Set(D.deepAll(D.OPTION))].filter(D.seen);
   if (!items.length) items = D.looseItems(el, prior);
+  const liveSet = new Set(items);
+  items = items.filter(o => {
+    for (let p = o.parentElement; p; p = p.parentElement) if (liveSet.has(p)) return false;
+    return true;
+  });
   const skip = new Set(own ? [] : before || []);
   // the same text on several options (under different headings): each with its heading, so none is picked blind
   const seen = new Map(), out = [], names = {};
@@ -595,34 +603,51 @@ class Field {
     try {
       if (!await this.connected(h, remaining())) return { status: 'gone', error: 'the field was replaced before read-back' };
       const [loc, ql] = await capped(Promise.all([
-        pathLocator(h, remaining),
+        pathLocator(h, remaining).catch(() => null),
         this.q ? pathLocator(this.q, remaining).catch(() => null) : null,
       ]), 'finding the field in the accessibility tree', remaining());
-      if (!loc) return { status: 'unread', error: 'the accessibility tree cannot reach this field' };
-      this.loc ??= loc;
+      if (loc) this.loc ??= loc;
       this.tab.formwrightTreeRead = true;
       const observe = (fn, arg) => capped(h.evaluate(fn, arg), 'reading the field', remaining());
       const tree = l => capped(l.ariaSnapshotJSON({ mode: 'ai', timeout: remaining() }), 'reading the accessibility tree', remaining());
       const [json, facts, x, question, records, group] = await Promise.all([
-        tree(loc),
+        loc ? tree(loc).catch(() => null) : null,
         observe(NOTES, this.info.role || (this.info.kind === 'text' ? 'textbox' : '')),
         observe(inPage(e => {
-        const t = o => D.clean(o.text);
-        // an on/off box: its state as the page holds it, for a box the page hides from the tree behind a drawn one
-        return { tag: e.tagName, ticked: D.isChoice(e) ? D.checked(e) : null,
-                 list: e.getAttribute('role') === 'listbox' ? D.listboxItems(e).filter(x => x.on).map(x => x.matchName) : null,
-                 chosen: e.tagName !== 'SELECT' ? null : [...e.selectedOptions].map(o => {
-          const g = o.parentElement.tagName === 'OPTGROUP' ? o.parentElement.label.replace(/\s+/g, ' ').trim() : '';
-          return g && [...e.options].filter(p => t(p) === t(o)).length > 1 ? `${g} › ${t(o)}` : t(o);
-        }) };
-      })),
+          const t = o => D.clean(o.text);
+          const role = e.getAttribute('role') || (e.tagName === 'TEXTAREA' ? 'textbox' : e.tagName === 'SELECT' ? 'combobox' :
+            e.tagName === 'INPUT' ? (e.type === 'checkbox' ? 'checkbox' : e.type === 'radio' ? 'radio' : 'textbox') : '');
+          // an on/off box: its state as the page holds it, for a box the page hides from the tree behind a drawn one
+          return {
+            tag: e.tagName,
+            ticked: D.isChoice(e) ? D.checked(e) : null,
+            list: e.getAttribute('role') === 'listbox' ? D.listboxItems(e).filter(x => x.on).map(x => x.matchName) : null,
+            chosen: e.tagName !== 'SELECT' ? null : [...e.selectedOptions].map(o => {
+              const g = o.parentElement.tagName === 'OPTGROUP' ? o.parentElement.label.replace(/\s+/g, ' ').trim() : '';
+              return g && [...e.options].filter(p => t(p) === t(o)).length > 1 ? `${g} › ${t(o)}` : t(o);
+            }),
+            domNode: {
+              role,
+              name: D.labelOf(e),
+              text: D.ownValue(e),
+              checked: D.isChoice(e) ? D.checked(e) : undefined,
+              pressed: D.isToggle(e) ? D.checked(e) : undefined,
+              expanded: e.getAttribute('aria-expanded') === 'true',
+              invalid: e.getAttribute('aria-invalid') === 'true' || (typeof e.validity === 'object' && !!e.validity && !e.validity.valid),
+            },
+          };
+        })),
         ql ? tree(ql).catch(() => null) : null,
-        ql ? capped(this.q.evaluate(inPage((q, e) => q.isConnected ? D.answerTexts(q, e) : []), h),
+        this.q ? capped(this.q.evaluate(inPage((q, e) => q.isConnected ? D.answerTexts(q, e) : []), h),
           'reading recorded answers', remaining()).catch(() => []) : [],
         this.info.kind === 'group' ? observe(GROUP_ITEMS, null) : null,
       ]);
       if (!await this.connected(h, remaining())) return { status: 'gone', error: 'the field was replaced during read-back' };
-      const r = fromTree(oneNode(json), question, facts, { ...x, label: this.info.label });
+      const r = fromTree(json ? oneNode(json) : x.domNode, question, facts, { ...x, label: this.info.label });
+      if (!json && x.chosen) {
+        r.value = facts.multiselectable ? x.chosen : (x.chosen[0] || '');
+        r.selected = x.chosen.map(text => ({ text, how: 'native' }));
+      }
       if (x.list) {
         r.selected = x.list.map(text => ({ text, how: 'aria' }));
         r.value = this.info.many ? x.list : x.list[0] || '';
@@ -638,7 +663,8 @@ class Field {
     } catch (e) {
       if (!await this.connected(h, remaining()).catch(() => true))
         return { status: 'gone', error: 'the field was replaced during read-back' };
-      return { status: 'unread', error: 'the browser could not read the current field; take another snapshot' };
+      const why = String(e?.message || e || '').split('\n')[0].slice(0, 140);
+      return { status: 'unread', error: why ? `the browser could not read the current field (${why})` : 'the browser could not read the current field; take another snapshot' };
     }
   }
   async look() { return this.read(); }
@@ -1853,28 +1879,62 @@ async function fillChoice(f, value) {
 }
 
 // A target the model gave as label text, or its gone ref's name: the one field with this label (exact; else the same
-// text, marks such as a required "*" aside; else holding it as whole words); null when none or several have it (rows of
-// a list share their labels: then only the snapshot's ref can tell them apart).
+// text, marks such as a required "*" aside; else holding it as whole words) across all frames and open shadow roots.
+// Returns { locator } or { handle } when unique, { many, label } when several share the label, or null when none do.
 async function byLabel(page, labels) {
-  const fields = page.locator(`${SEL.FIELD},${SEL.GROUP}`);
+  const frames = page.frames().filter(fr => !fr.isDetached());
+  let ambiguous = null;
   for (const n of labels.filter(Boolean)) {
-    const l = page.getByLabel(n, { exact: true }).and(fields);
-    const k = await l.count().catch(() => 0);
-    if (k === 1) return l;
-    if (k > 1) continue;         // several fields have this label: it can't tell them apart
-    const hits = await fields.evaluateAll(LABELLED, n).catch(() => null);
-    for (const at of hits ? [hits.same, hits.holds] : []) {
-      if (at.length === 1) return fields.nth(at[0]);
-      if (at.length > 1) break;
+    let exactHits = [];
+    for (const fr of frames) {
+      const fields = fr.locator(`${SEL.FIELD},${SEL.GROUP}`);
+      const l = fr.getByLabel(n, { exact: true }).and(fields);
+      const k = await l.count().catch(() => 0);
+      if (k > 0) exactHits.push({ l, k });
     }
+    const exactTotal = exactHits.reduce((s, x) => s + x.k, 0);
+    if (exactTotal === 1) return { locator: exactHits[0].l };
+    if (exactTotal > 1) { ambiguous ??= { many: exactTotal, label: n }; continue; }
+
+    let sameHits = [], holdsHits = [];
+    for (const fr of frames) {
+      const res = await fr.evaluateHandle(LABELLED_DEEP, n).catch(() => null);
+      if (!res) continue;
+      const meta = await res.evaluate(r => ({ same: r.same.length, holds: r.holds.length })).catch(() => null);
+      if (!meta) { await res.dispose().catch(() => {}); continue; }
+      if (meta.same) sameHits.push({ res, n: meta.same });
+      else if (meta.holds) holdsHits.push({ res, n: meta.holds });
+      else await res.dispose().catch(() => {});
+    }
+    const pick = async (hits, key) => {
+      const total = hits.reduce((s, x) => s + x.n, 0);
+      if (total === 1) {
+        const h = await hits[0].res.evaluateHandle((r, k) => r[k][0], key).catch(() => null);
+        for (const x of [...sameHits, ...holdsHits]) await x.res.dispose().catch(() => {});
+        return h?.asElement() ? { handle: h.asElement() } : null;
+      }
+      if (total > 1) ambiguous ??= { many: total, label: n };
+      return null;
+    };
+    const fromSame = await pick(sameHits, 'same');
+    if (fromSame) return fromSame;
+    const fromHolds = await pick(holdsHits, 'holds');
+    if (fromHolds) return fromHolds;
+    for (const x of [...sameHits, ...holdsHits]) await x.res.dispose().catch(() => {});
   }
-  return null;
+  return ambiguous;
 }
-// Of these fields, the places of those whose label is the text, and of those whose label holds it as whole words.
-const LABELLED = inPage((els, n) => {
-  const labels = els.map(e => D.labelOf(e));
-  const at = test => labels.map((l, i) => l && test(l) ? i : -1).filter(i => i >= 0);
-  return { same: at(l => D.same(l, n)), holds: at(l => D.holds(l, n)) };
+// Operable fields and groups in the frame (including open shadow roots) whose label matches or holds n.
+const LABELLED_DEEP = inPage(n => {
+  const els = D.deepAll(`${D.FIELD},${D.GROUP}`);
+  const same = [], holds = [];
+  for (const e of els) {
+    const l = D.labelOf(e);
+    if (!l) continue;
+    if (D.same(l, n)) same.push(e);
+    else if (D.holds(l, n)) holds.push(e);
+  }
+  return { same, holds };
 });
 
 // Probing a field (trying moves until it shows the answer) is bounded in time and stops at once when the page
@@ -2338,12 +2398,16 @@ async function fillOne(tab, field, ctl, pre) {
   } catch (e) {
     // a ref from a page that has since been redrawn, or a target given as the field's label text rather than a
     // ref or selector: the field by that label instead, when only one has it
-    locator = await capped(byLabel(tab.page, isRef ? [field.name] : [field.target, field.name]), 'finding the field by its label', available());
-    if (!locator) {
+    const found = await capped(byLabel(tab.page, isRef ? [field.name] : [field.target, field.name]), 'finding the field by its label', available());
+    if (!found || found.many) {
       if (isRef) throw e;
+      if (found?.many)
+        throw new Error(`${found.many} fields are labelled ${JSON.stringify(found.label.slice(0, 80))}; pass the snapshot ref instead`);
       throw new Error(`${JSON.stringify(field.target.slice(0, 80))} is not a ref from the snapshot, no element matches it as a selector, ` +
                       `and no single field is labelled that`);
     }
+    if (found.handle) direct = found.handle;
+    else locator = found.locator;
     note = isRef ? ` (${field.target} was gone; found it by its label)` : ' (found by its label)';
   }
   dbg('target', field.target, 'resolved');

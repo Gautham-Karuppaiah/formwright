@@ -1,16 +1,4 @@
-"""Long runs in several short sessions. A session's every request re-sends its whole history, so a long run pays for
-its early pages again on every later call, and past a size some models bill each request at a higher rate. Instead of
-letting one session grow (or letting the model summarise itself), the run is cut into sessions on one browser:
-
-- a hook after every tool call ends the session once its last request was larger than the limit (the session ends
-  normally, so its cost is still reported);
-- the next session gets the same task plus a record written by code, not by the model: every action of the earlier
-  sessions in order, with the tools' own replies (the fill tool's read-back of each field), and the page it was on;
-- the earlier sessions' full log stays on disk; the next session can search it (Grep) when the record isn't enough.
-
-Run as a script, this file is the hook: it reads the session's stream (FORMWRIGHT_SPLIT_STREAM) and stops the session
-when its last request held at least FORMWRIGHT_SPLIT_TOKENS tokens.
-"""
+"""Session splits, continuation evidence and the searchable history of earlier sessions."""
 import json
 import os
 import re
@@ -94,59 +82,95 @@ def _flat(v):
     return " ".join(s.split())
 
 
-# Replies that are bulk text the model can fetch again (the applicant's files, a page read, a search, an email body):
-# the record names them and where they are instead of repeating them. Every other reply is a fact and passes whole.
+# Bulk replies remain in the full log. Keep the other applicant-tool receipts whole
+# so a continuation can use exact secret references, applicant answers and send decisions.
 BULK = {"applicant_context", "workday_read_page", "Grep", "read_email"}
+CHECKPOINT = """At a meaningful change in progress (a verified save, a new form step, or a blocker that
+changes your approach), put a short paragraph in your normal text output beginning with
+the marker "CHECKPOINT:". Write it for the next session: what the site confirmed, what remains, what failed,
+and the next useful action. Include the actual page evidence behind a save or an error.
+Keep any still-relevant facts from the prior checkpoint. Do not include passwords or codes.
+Then continue working. The controller may switch sessions between calls."""
 
 
-def _line(tool, inp, reply):
-    """One action as a line or a few: what was done and what the page or tool said back, nothing cut."""
-    err = "### Error" in reply
-    what = inp.get("element") or inp.get("ref") or inp.get("target") or ""
-    if tool == "formwright_fill":
-        res = reply.split("### Result", 1)[-1].strip().splitlines()
-        rows = [r for r in res[1:] if r.strip()] if res else []
-        return "fill:\n" + "\n".join(f"    {r}" for r in rows) if rows and not err else \
-            f"fill {_flat([(f.get('name'), f.get('value')) for f in inp.get('fields', [])])}: {_flat(reply)}"
-    if tool in BULK:
-        return (f"{tool} {_flat(inp)} -> reply of {len(reply)} characters left out of this list: call {tool} again, "
-                f"or search the full log for \"--- {tool}\"")
-    if tool == "browser_fill_form":
-        body = ", ".join(f"{f.get('name')} = {_flat(f.get('value'))}" for f in inp.get("fields", []))
-    elif tool == "browser_type":
-        body = f"typed {inp.get('text')!r} into {what}"
-    elif tool == "browser_select_option":
-        body = f"chose {inp.get('values')} in {what}"
-    elif tool == "browser_click":
-        body = f"clicked {what}"
-    elif tool == "browser_press_key":
-        body = f"pressed {inp.get('key')}"
-    elif tool == "browser_file_upload":
-        body = f"uploaded {[Path(p).name for p in inp.get('paths') or []]}"
-    elif tool == "browser_navigate":
-        body = f"opened {inp.get('url')}"
-    elif tool in ("browser_snapshot", "browser_take_screenshot", "browser_find", "browser_wait_for", "browser_console_messages"):
-        return None                                   # reads only: the page itself shows the same now
-    else:
-        body = f"{tool} {_flat(inp)}"
-        if not err:
-            body += f" -> {_flat(reply)}"
-    return f"{tool.replace('browser_', '')}: {body}" + (f"  [FAILED: {_flat(reply.split('### Error', 1)[1])}]" if err else "")
+def _page_line(reply, label):
+    return next((line.removeprefix(label).strip() for raw in reply.splitlines()
+                 if (line := raw.removeprefix("- ")).startswith(label)), "")
+
+
+def _workday_fill(reply):
+    """Read the reported results without re-inlining the page inventory and option lists."""
+    _, _, body = reply.partition("### Result")
+    try:
+        result, _ = json.JSONDecoder().raw_decode(body.lstrip())
+    except ValueError:
+        return {}
+    return result if isinstance(result, dict) else {}
 
 
 def record(streams):
-    """The code-written record handed to the next session: every action so far, oldest first, and the last page."""
-    lines, url, said = [], None, []
-    for s in streams:
-        acts, words = actions(s)
-        said += words
+    """Record observed outcomes and the latest model checkpoint, with exact receipts in the archive."""
+    fills, workday_fields, workday_pages, routes, documents, facts, errors = {}, {}, {}, {}, {}, {}, {}
+    url, title, checkpoint, bulk = "", "", "", set()
+    for number, stream in enumerate(streams, start=1):
+        acts, words = actions(stream)
+        for word in words:
+            if word.startswith("CHECKPOINT:"):
+                checkpoint = f"Session {number}: {_flat(word.removeprefix('CHECKPOINT:'))}"
         for tool, inp, reply in acts:
-            u = re.findall(r"Page URL: (\S+)", reply)
-            url = u[-1] if u else url
-            ln = _line(tool, inp, reply)
-            if ln:
-                lines.append(ln)
-    return lines, url, said[-3:]
+            reported_url = _page_line(reply, "Page URL:")
+            reported_title = _page_line(reply, "Page Title:")
+            if reported_url:
+                url, title = reported_url, reported_title
+            if crash := _page_line(reply, "Page crashed:"):
+                errors[f"Page crashed: {crash}"] = number
+            if tool in BULK:
+                bulk.add(tool)
+            elif tool == "workday_fill_page":
+                bulk.add(tool)
+                result = _workday_fill(reply)
+                page = result.get("page")
+                if page:
+                    workday_pages[page] = (number, result.get("errors"))
+                for field, outcome in (result.get("fields") or {}).items():
+                    receipt = {key: value for key, value in outcome.items() if key != "options"}
+                    workday_fields[(page, field)] = (number, receipt)
+                if "### Error" in reply:
+                    errors[f"{tool}: {_flat(reply.split('### Error', 1)[1])}"] = number
+            elif tool == "formwright_fill":
+                for line in reply.splitlines():
+                    if line.startswith(("ok ", "UNSURE ", "NOT DONE ")):
+                        fills[line] = number
+                if "### Error" in reply:
+                    errors[f"formwright_fill: {_flat(reply.split('### Error', 1)[1])}"] = number
+            elif tool == "browser_navigate":
+                route = f"Tried {inp.get('url')}"
+                if reported_url:
+                    route += f" → {reported_url}" if reported_url != inp.get("url") else ""
+                    route += f" ({reported_title})" if reported_title else ""
+                routes[route] = number
+            elif tool == "browser_file_upload" and reply and "### Error" not in reply:
+                documents[f"Upload tool returned for {[Path(p).name for p in inp.get('paths') or []]}"] = number
+            elif tool.startswith("browser_"):
+                if "### Error" in reply:
+                    target = inp.get("element") or inp.get("target") or inp.get("ref")
+                    errors[f"{tool} {target or ''}: {_flat(reply.split('### Error', 1)[1])}"] = number
+            elif reply:
+                facts[f"{tool} {_flat(inp)} -> {_flat(reply)}"] = number
+    return {
+        "url": url, "title": title, "checkpoint": checkpoint, "bulk": bulk,
+        "evidence": (("Applicant and account tool receipts", facts), ("Fill tool readbacks", fills),
+                     ("Workday field readbacks", {
+                         f"{page} | {field}: {_flat(outcome)}": number
+                         for (page, field), (number, outcome) in workday_fields.items()
+                     }),
+                     ("Last reported Workday page errors", {
+                         f"{page}: {_flat(messages)}": number
+                         for page, (number, messages) in workday_pages.items() if messages
+                     }),
+                     ("Files passed to the upload tool", documents), ("Navigation attempts", routes),
+                     ("Browser and fill errors", errors)),
+    }
 
 
 def log_text(streams):
@@ -162,17 +186,24 @@ def log_text(streams):
 
 
 def note(streams, log_path):
-    lines, url, said = record(streams)
-    return ("\n\nCONTINUING AN EARLIER SESSION\n"
-            f"An earlier session worked on this application; this is a fresh session, possibly with a different model. The "
-            f"browser is still open on the page it reached ({url}), with everything it entered. Preserve verified work, "
-            f"but reconsider unsuccessful assumptions and approaches. The record includes failed attempts, not instructions "
-            f"to repeat them. Inspect the current page. Reconcile saved rows and delivery before repeating Add, Save "
-            f"or Submit; an uncertain send must never be repeated. Every action it took, oldest first, with what the tools said "
-            f"back:\n" + "\n".join(f"- {ln}" for ln in lines) +
-            ("\nIts last words: " + " / ".join(_flat(w) for w in said) if said else "") +
-            f"\nIts full log (every call and reply, page snapshots included) is the file {log_path}; search it with Grep. "
-            f"Every reply above is whole except the bulk replies marked \"left out of this list\".")
+    state = record(streams)
+    lines = ["", "", "CONTINUING AN EARLIER SESSION",
+             f"Last page reported by the browser: {state['url'] or 'unknown'}"
+             + (f" ({state['title']})" if state["title"] else ""),
+             "Inspect the live page before acting. Earlier readbacks describe that point in time. "
+             "Reconcile saved rows and delivery before repeating Add, Save or Submit. An uncertain send must never be repeated."]
+    if state["checkpoint"]:
+        lines += ["", "Earlier model's checkpoint (verify against the live page and tool evidence)", state["checkpoint"]]
+    for heading, entries in state["evidence"]:
+        if entries:
+            lines += ["", heading]
+            lines.extend(f"- Session {number}: {entry}" for entry, number in entries.items())
+    lines += ["", f"Search the complete log at {log_path} with Grep. It contains the earlier model's comments, "
+              "all browser actions and replies, scripts and results, and page snapshots. Search by session, tool "
+              "name (for example \"--- browser_evaluate\"), or field label."]
+    if state["bulk"]:
+        lines.append("Also archived there: " + ", ".join(sorted(state["bulk"])) + ".")
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":

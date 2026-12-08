@@ -50,7 +50,8 @@ def run(text, model, directory, timeout, budget, tokens, build, drive, route=Non
             log.write_text(handoff.log_text(streams), encoding="utf-8")
             extra = handoff.note(streams, log)
             (directory / f"handoff-{number}.txt").write_text(extra, encoding="utf-8")
-        command, env = build(text + extra + message, model, remaining, settings, hook_env)
+        command, env = build(text + extra + message + "\n\n" + handoff.CHECKPOINT,
+                             model, remaining, settings, hook_env)
         message = ""
         result = drive(command, model, seconds, env, name)
         streams.append(stream)

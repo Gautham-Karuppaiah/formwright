@@ -73,6 +73,54 @@ class Handoff(unittest.TestCase):
                 if stop:
                     self.assertFalse(json.loads(r.stdout)["continue"])
 
+    def test_checkpoint_and_receipts_survive_without_repeating_page_dumps(self):
+        script_reply = "large page dump and echoed script"
+        receipt = "Use SITE_PASSWORD_EXACT_NAME"
+        p = self.stream("session.jsonl", [
+            {"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "CHECKPOINT: The site confirmed a draft save."},
+                {"type": "tool_use", "id": "code", "name": "mcp__pw__browser_evaluate"},
+                {"type": "tool_use", "id": "login", "name": "mcp__applicant__site_login"},
+                {"type": "tool_use", "id": "nav", "name": "mcp__pw__browser_navigate",
+                 "input": {"url": "https://example.test/apply"}},
+            ]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "code", "content": script_reply},
+                {"type": "tool_result", "tool_use_id": "login", "content": receipt},
+                {"type": "tool_result", "tool_use_id": "nav",
+                 "content": "- Page URL: https://example.test/\n- Page Title: Careers"},
+            ]}},
+        ])
+        p2 = self.stream("session-2.jsonl", [])
+        note = handoff.note([p, p2], self.root / "full.log")
+        self.assertIn("Session 1: The site confirmed a draft save.", note)
+        self.assertIn(receipt, note)
+        self.assertIn("https://example.test/apply → https://example.test/ (Careers)", note)
+        self.assertNotIn(script_reply, note)
+        self.assertIn(script_reply, handoff.log_text([p, p2]))
+
+    def test_workday_handoff_preserves_field_results_and_archives_inventory(self):
+        reply = "### Result\n" + json.dumps({
+            "page": "information",
+            "fields": {"address": {"status": "refused", "reason": "Choose a region", "options": ["One option"]}},
+            "inventory": [{"label": "Full page inventory"}],
+            "errors": ["Address needs attention"],
+        })
+        p = self.stream("workday.jsonl", [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "fill", "name": "mcp__pw__workday_fill_page"},
+            ]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "fill", "content": reply},
+            ]}},
+        ])
+        note = handoff.note([p], self.root / "full.log")
+        self.assertIn("Choose a region", note)
+        self.assertIn("Address needs attention", note)
+        self.assertNotIn("Full page inventory", note)
+        self.assertNotIn("One option", note)
+        self.assertIn(reply, handoff.log_text([p]))
+
     def test_help_request_stops_even_below_context_limit_and_send_pending_defers_split(self):
         p = self.stream("session.jsonl", [{"type": "assistant", "message": {"usage": {"input_tokens": 80000}}}])
         control = self.root / "control.json"

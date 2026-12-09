@@ -130,3 +130,24 @@ class Handoff(unittest.TestCase):
             r = subprocess.run([sys.executable, handoff.__file__], input="{}", text=True, capture_output=True,
                                env={**os.environ, **env}, check=True)
             self.assertEqual(bool(r.stdout), stop)
+
+    def test_clock_note_and_hook_additional_context(self):
+        p = self.stream("clock.jsonl", [{"type": "assistant", "message": {"usage": {"input_tokens": 10000}}}])
+        t0 = 1_000_000.0
+        # Silent at 2m with low tokens
+        self.assertEqual(handoff.clock_note(p, 90000, t0, 6000, now=t0 + 120), "")
+        # Fires at 5m, then stays silent at 6m
+        msg = handoff.clock_note(p, 90000, t0, 6000, now=t0 + 300)
+        self.assertIn("5m/100m elapsed", msg)
+        self.assertEqual(handoff.clock_note(p, 90000, t0, 6000, now=t0 + 360), "")
+        # Fires via PostToolUse hook when crossing 75% token threshold
+        p.write_text(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 70000}}}) + "\n")
+        _, env = handoff.hook_settings(p, 90000, started_at=t0, timeout=6000)
+        r = subprocess.run([sys.executable, handoff.__file__],
+                           input=json.dumps({"hook_event_name": "PostToolUse"}),
+                           text=True, capture_output=True, env={**os.environ, **env}, check=True)
+        out = json.loads(r.stdout)
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+        self.assertIn("70k/90k tokens", ctx)
+        self.assertIn("approaching session split", ctx)

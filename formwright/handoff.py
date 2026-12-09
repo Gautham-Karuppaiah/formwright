@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 TOOL = re.compile(r"^mcp__\w+?__")
@@ -37,12 +38,15 @@ def last_request_tokens(stream):
     return size
 
 
-def hook_settings(stream, tokens, control=None):
+def hook_settings(stream, tokens, control=None, *, started_at=None, timeout=None):
     """--settings JSON for one session: the hook below after every tool call."""
     cmd = f'"{sys.executable}" "{Path(__file__).resolve()}"'
     env = {"FORMWRIGHT_SPLIT_STREAM": str(stream), "FORMWRIGHT_SPLIT_TOKENS": str(tokens)}
     if control:
         env["FORMWRIGHT_SESSION_CONTROL"] = str(control)
+    if started_at is not None and timeout is not None:
+        env["FORMWRIGHT_RUN_STARTED"] = str(started_at)
+        env["FORMWRIGHT_RUN_TIMEOUT"] = str(timeout)
     hook = [{"matcher": "", "hooks": [{"type": "command", "command": cmd}]}]
     return json.dumps({"hooks": {"PostToolUse": hook, "PostToolUseFailure": hook}}), env
 
@@ -206,8 +210,37 @@ def note(streams, log_path):
     return "\n".join(lines)
 
 
+def clock_note(stream, tokens, started_at, timeout, now=None):
+    """Periodic elapsed-time and session-split note for PostToolUse additionalContext; '' when nothing new."""
+    now = time.time() if now is None else now
+    elapsed_m = max(0, int((now - started_at) // 60))
+    limit_m = max(1, round(timeout / 60))
+    rem_m = max(0, limit_m - elapsed_m)
+    used = last_request_tokens(stream)
+    min_bucket = (1000 + elapsed_m // 2) if rem_m <= 10 and elapsed_m > 0 else elapsed_m // 5
+    tok_bucket = 2 if tokens > 0 and used >= int(tokens * 0.88) else 1 if tokens > 0 and used >= int(tokens * 0.75) else 0
+    state_path = Path(stream).with_suffix(".clock.json")
+    try:
+        prev = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        prev = {}
+    if not ((min_bucket > prev.get("min_bucket", 0) and elapsed_m > 0) or tok_bucket > prev.get("tok_bucket", 0)):
+        return ""
+    try:
+        state_path.write_text(json.dumps({"min_bucket": max(min_bucket, prev.get("min_bucket", 0)),
+                                          "tok_bucket": max(tok_bucket, prev.get("tok_bucket", 0))}), encoding="utf-8")
+    except OSError:
+        pass
+    msg = f"[clock: {elapsed_m}m/{limit_m}m elapsed ({rem_m}m left) | ~{round(used / 1000)}k/{round(tokens / 1000)}k tokens this session]"
+    if tok_bucket >= 1:
+        msg += " — approaching session split; finish current step and emit CHECKPOINT:"
+    elif rem_m <= 10:
+        msg += " — time nearly up; wrap up or emit CHECKPOINT:"
+    return msg
+
+
 if __name__ == "__main__":
-    json.load(sys.stdin)
+    hook_in = json.load(sys.stdin)
     control = {}
     if os.environ.get("FORMWRIGHT_SESSION_CONTROL"):
         control = json.loads(Path(os.environ["FORMWRIGHT_SESSION_CONTROL"]).read_text())
@@ -221,7 +254,15 @@ if __name__ == "__main__":
     if control.get("route"):
         print(json.dumps({"continue": False, "stopReason": "controller handover requested; stop browser actions now"}))
     elif not any(control.get(k) for k in ("send_pending", "approval_pending", "delivery_uncertain", "applicant_pending")):
+        stream = os.environ["FORMWRIGHT_SPLIT_STREAM"]
+        limit = int(os.environ["FORMWRIGHT_SPLIT_TOKENS"])
         if model_loop:
             print(json.dumps({"continue": False, "stopReason": "the application continues with the recovery model"}))
-        elif last_request_tokens(os.environ["FORMWRIGHT_SPLIT_STREAM"]) >= int(os.environ["FORMWRIGHT_SPLIT_TOKENS"]):
+        elif last_request_tokens(stream) >= limit:
             print(json.dumps({"continue": False, "stopReason": "history limit reached: the run goes on in a new session"}))
+        elif (hook_in.get("hook_event_name") or "PostToolUse") == "PostToolUse" \
+                and os.environ.get("FORMWRIGHT_RUN_STARTED") and os.environ.get("FORMWRIGHT_RUN_TIMEOUT"):
+            note_text = clock_note(stream, limit, float(os.environ["FORMWRIGHT_RUN_STARTED"]),
+                                   float(os.environ["FORMWRIGHT_RUN_TIMEOUT"]))
+            if note_text:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note_text}}))

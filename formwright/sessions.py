@@ -25,6 +25,7 @@ def run(text, model, directory, timeout, budget, tokens, build, drive, route=Non
     browser with that message (a stop is meant for what the tools can't do, not for what was not yet tried).
     """
     directory = Path(directory)
+    wall_start = time.time()
     start, streams, models, segments = time.monotonic(), [], [], []
     total = dict.fromkeys(("usd", "turns", "tokens_in", "cache_read", "tokens_out"), 0)
     result, stop, unpriced, sent_back, message = {}, "", 0, 0, ""
@@ -43,7 +44,8 @@ def run(text, model, directory, timeout, budget, tokens, build, drive, route=Non
         stream = directory / name
         segments.append({"stream": name, "model": model, "remaining_usd": remaining})
         (directory / "sessions.json").write_text(json.dumps({"segments": segments}, indent=2), encoding="utf-8")
-        settings, hook_env = handoff.hook_settings(stream, tokens, control=control)
+        settings, hook_env = handoff.hook_settings(stream, tokens, control=control,
+                                                   started_at=wall_start, timeout=timeout)
         extra = ""
         if streams:
             log = directory / f"earlier-sessions-{number - 1}.log"

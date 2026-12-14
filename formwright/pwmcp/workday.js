@@ -88,20 +88,40 @@ async function run(page, request, secrets = {}) {
   }
 }
 
+function parseObjectArg(value, name) {
+  if (typeof value !== 'string') return {ok: true, value};
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return {ok: true, value: parsed};
+  } catch {}
+  return {ok: false, error: `${name} must be a JSON object.`};
+}
+
 function workdayTools(z, tabTool) {
   const tool = (name, description, schema, action, type) => tabTool({capability: 'core', schema: {
     name, title: name, description, inputSchema: schema, type,
   }, handle: async (tab, params, response) => {
-    const result = await run(tab.page, {action, ...params}, tab.context?.config?.secrets);
+    const normalized = {...params};
+    for (const key of ['answers', 'rowSections']) {
+      if (normalized[key] !== undefined) {
+        const res = parseObjectArg(normalized[key], key);
+        if (!res.ok) {
+          response.addTextResult(JSON.stringify({error: res.error}));
+          return;
+        }
+        normalized[key] = res.value;
+      }
+    }
+    const result = await run(tab.page, {action, ...normalized}, tab.context?.config?.secrets);
     response.addTextResult(JSON.stringify(result));
   }});
   return {
     workday_read_page: tool('workday_read_page', 'Read the current Workday application page: each field, its current value, and the choices of radio and checkbox groups. Lists are not opened.', z.object({}), 'read', 'readOnly'),
     workday_fill_page: tool('workday_fill_page', 'Fill Workday fields using unique labels or answerId values from the page read. Use the numbered answerId for a repeated row. Send list answers in words; a refusal shows up to 10 of the closest labels.', z.object({
-      answers: z.record(z.string(), z.any()),
+      answers: z.union([z.record(z.string(), z.any()), z.string()]),
       openRowSections: z.array(z.string()).optional().describe(
         'Open the first row in empty sections by exact headings from workday_read_page. Send answers: {} to get the new answer IDs before filling.'),
-      rowSections: z.record(z.string(), z.string()).optional().describe(
+      rowSections: z.union([z.record(z.string(), z.string()), z.string()]).optional().describe(
         'For a first row whose section has a custom heading, map its group ID to the heading returned by workday_read_page.'),
     }), 'fill', 'action'),
     workday_save_continue: tool('workday_save_continue', 'Save and continue; check empty sections against the applicant files first.', z.object({checkedEmptySections: z.array(z.string()).optional()}), 'save', 'action'),

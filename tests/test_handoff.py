@@ -150,4 +150,5 @@ class Handoff(unittest.TestCase):
         ctx = out["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUse")
         self.assertIn("70k/90k tokens", ctx)
-        self.assertIn("approaching session split", ctx)
+        self.assertIn("approaching automatic session split", ctx)
+        self.assertIn("do not end the run", ctx)

@@ -59,9 +59,12 @@ if ((process.env.FORMWRIGHT_MCP_TOOLS || '').split(',').some(name => name.starts
 // Only what a person can do: look at the page and use the mouse and keys. Tools that run code in the page (whose
 // clicks and events no person can make, on elements no person can reach) are not offered.
 const PAGE_CODE = new Set(['browser_evaluate', 'browser_run_code_unsafe', 'browser_webmcp_call']);
-// FORMWRIGHT_PAGE_CODE=1 keeps them, for tests that read the page back.
+const ALWAYS_UNSAFE = new Set(['browser_run_code_unsafe', 'browser_webmcp_call']);
+// FORMWRIGHT_PAGE_CODE=1 keeps browser_evaluate as the approved page-JS fallback, still dropping raw Node eval.
 if (process.env.FORMWRIGHT_PAGE_CODE !== '1')
   tools.browserTools.splice(0, Infinity, ...tools.browserTools.filter(t => !PAGE_CODE.has(t.schema.name)));
+else
+  tools.browserTools.splice(0, Infinity, ...tools.browserTools.filter(t => !ALWAYS_UNSAFE.has(t.schema.name)));
 for (const name of (process.env.FORMWRIGHT_MCP_TOOLS || '').split(',').filter(Boolean)) {
   if (!formwrightTools[name])
     throw new Error(`no formwright tool "${name}"; known: ${Object.keys(formwrightTools).join(', ')}`);
@@ -71,6 +74,10 @@ for (const name of (process.env.FORMWRIGHT_MCP_TOOLS || '').split(',').filter(Bo
 if (process.env.FORMWRIGHT_BROWSER_TOOL_ALLOWLIST) {
   const allowed = new Set(process.env.FORMWRIGHT_BROWSER_TOOL_ALLOWLIST.split(','));
   tools.browserTools.splice(0, Infinity, ...tools.browserTools.filter(t => allowed.has(t.schema.name)));
+}
+if (process.env.FORMWRIGHT_BROWSER_TOOL_DENYLIST) {
+  const denied = new Set(process.env.FORMWRIGHT_BROWSER_TOOL_DENYLIST.split(',').filter(Boolean));
+  tools.browserTools.splice(0, Infinity, ...tools.browserTools.filter(t => !denied.has(t.schema.name)));
 }
 // A tool that throws (a timeout's call log prints the page's elements, typed values included) is answered from a
 // path that skips secret redaction: blank the secrets, as written and as HTML shows them, before it gets there.

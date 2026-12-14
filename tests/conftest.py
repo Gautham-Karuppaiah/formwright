@@ -50,10 +50,16 @@ def pytest_collection_finish(session):
     _send(_line())
 
 
+_counted, _failed = set(), set()
+
+
 def pytest_runtest_logreport(report):
+    # a test with subtests sends one report per subtest: each test counts once toward done, and once if any part failed
     if report.when == "call" or (report.when == "setup" and not report.passed):
-        _state["done"] += 1
-        _state["failed"] += report.failed
+        _counted.add(report.nodeid)
+        if report.failed:
+            _failed.add(report.nodeid)
+        _state["done"], _state["failed"] = len(_counted), len(_failed)
         _send(_line())
 
 

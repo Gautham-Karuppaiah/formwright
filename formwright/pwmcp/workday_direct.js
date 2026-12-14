@@ -1254,7 +1254,9 @@ async function fill(page, request, log = () => {}, signal, wrapUp) {
     if (r.status !== 'filled' || wrapUp?.aborted) continue;
     const item = (await page.evaluate(discover)).find(it => it.id === t.item.id);
     if (item && !holds(item, t.value)) {
-      result.fields[t.item.answerId] = await run(t);
+      // A saved entry used in place of the requested answer stays stated in the reply after a redo.
+      const swap = r.chosen ? {requested: r.requested, chosen: r.chosen} : {};
+      result.fields[t.item.answerId] = {...await run(t), ...swap};
       log({kind: t.item.kind, field: t.item.id, status: result.fields[t.item.answerId].status, recheck: true});
     }
   }

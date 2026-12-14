@@ -178,53 +178,31 @@ def _drive(cmd, d, model, timeout, env=None, stream="plain.jsonl", *, progress=N
                     _kill_tree(p)
                 rc = "cancelled"
                 break
-            s = (d / stream).read_text(encoding="utf-8")
-            calls = s.count('"type":"tool_use"')
+            s = (d / stream).read_text(encoding="utf-8", errors="replace")
+            from . import drivers
+            calls = drivers.count_calls(s)
             secs = round(time.time() - t0)
             status(status_fmt(calls, secs) if status_fmt else f"{d.name}: {calls} browser calls, {secs}s")
             if progress:
-                last = re.findall(r'"type":"tool_use","id":"[^"]*","name":"mcp__\w+?__(\w+)"', s[-20000:])
-                progress(calls, secs, last[-1] if last else None)
+                progress(calls, secs, drivers.last_tool(s))
             if time.time() - t0 > timeout:
                 _kill_tree(p)
                 rc = "timeout"
                 break
-    res, reset = None, None
-    for line in (d / stream).read_text(encoding="utf-8").splitlines():
-        try:
-            m = json.loads(line)
-        except ValueError:
-            continue
-        if m.get("type") == "result":
-            res = m
-        elif m.get("type") == "rate_limit_event":
-            info = m.get("rate_limit_info") or {}
-            if info.get("status") == "rejected" and isinstance(info.get("resetsAt"), (int, float)):
-                reset = info["resetsAt"]
+    from . import drivers
+    parsed = drivers.parse_result(d / stream, model)
     job = {"state": None, "note": "", "turns": None, "rc": rc, "seconds": round(time.time() - t0), "usd": None}
-    if res:
-        u = res.get("usage") or {}
-        tin = sum(u.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-        row = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model, "in": tin,
-               "cache_read": u.get("cache_read_input_tokens"), "out": u.get("output_tokens"),
-               "ms": res.get("duration_ms"), "turns": res.get("num_turns"), "usd": res.get("total_cost_usd"),
+    if parsed:
+        row = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model, "in": parsed.get("tokens_in"),
+               "cache_read": parsed.get("cache_read"), "out": parsed.get("tokens_out"),
+               "ms": parsed.get("duration_ms"), "turns": parsed.get("turns"), "usd": parsed.get("usd"),
                "arm": "plain"}
         with open(d / "data" / "llm-usage.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
-        job.update(turns=res.get("num_turns"), usd=res.get("total_cost_usd"), tokens_in=tin,
-                   cache_read=row["cache_read"], tokens_out=row["out"])
-        so = res.get("structured_output")
-        if isinstance(so, dict):
-            job["state"], job["note"], job["why"] = so.get("end"), so.get("note") or "", so.get("why")
-        else:
-            # an API error still ends with subtype "success"; the error names what happened
-            text = str(res.get("result") or "").strip()[:400]
-            kind = (res.get("api_error") or "error") if res.get("is_error") else res.get("subtype")
-            job["note"] = text if kind in (None, "success") else f"{kind}: {text}" if text else kind
-        if res.get("is_error") and res.get("api_error") == "usage_limit_reached":
-            job["usage_limit"] = str(res.get("result") or "usage limit reached")
-            if reset:
-                job["usage_reset"] = reset
+        for k in ("turns", "usd", "tokens_in", "cache_read", "tokens_out", "state", "note", "why",
+                  "usage_limit", "usage_reset"):
+            if k in parsed:
+                job[k] = parsed[k]
     return job
 
 

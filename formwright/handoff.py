@@ -25,17 +25,20 @@ def _ctx(usage):
     return sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
 
 
+def _drivers():
+    if __package__:
+        from . import drivers
+        return drivers
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from formwright import drivers
+    return drivers
+
+
 def last_request_tokens(stream):
-    """Size of the last request a session sent, from its stream-json output."""
-    size = 0
-    for line in Path(stream).read_text(encoding="utf-8").splitlines():
-        try:
-            m = json.loads(line)
-        except ValueError:
-            continue
-        if m.get("type") == "assistant":
-            size = _ctx(m["message"].get("usage") or {}) or size
-    return size
+    """Size of the last request a session sent, from its stream-json output (Claude or agy)."""
+    return _drivers().last_request_tokens(stream)
 
 
 def hook_settings(stream, tokens, control=None, *, started_at=None, timeout=None):
@@ -59,26 +62,7 @@ def _text(content):
 
 def actions(stream):
     """[(tool, input, reply text)] in order, and the model's own words, from one session's stream."""
-    calls, order, said = {}, [], []
-    for line in Path(stream).read_text(encoding="utf-8").splitlines():
-        try:
-            m = json.loads(line)
-        except ValueError:
-            continue
-        content = (m.get("message") or {}).get("content")
-        if m.get("type") == "assistant":
-            for c in content or []:
-                if c.get("type") == "tool_use":
-                    if c["id"] not in calls:
-                        order.append(c["id"])
-                    calls[c["id"]] = [TOOL.sub("", c["name"]), c.get("input") or {}, ""]
-                elif c.get("type") == "text" and c.get("text", "").strip():
-                    said.append(c["text"].strip())
-        elif m.get("type") == "user" and isinstance(content, list):
-            for c in content:
-                if c.get("type") == "tool_result" and c.get("tool_use_id") in calls:
-                    calls[c["tool_use_id"]][2] = _text(c.get("content"))
-    return [tuple(calls[i]) for i in order], said
+    return _drivers().extract_actions(stream)
 
 
 def _flat(v):
@@ -88,7 +72,8 @@ def _flat(v):
 
 # Bulk replies remain in the full log. Keep the other applicant-tool receipts whole
 # so a continuation can use exact secret references, applicant answers and send decisions.
-BULK = {"applicant_context", "workday_read_page", "Grep", "read_email"}
+BULK = {"applicant_context", "writing_context", "workday_read_page", "Grep", "Read", "read_email",
+        "read_file", "run_command", "grep_search", "find_by_name", "list_dir"}
 CHECKPOINT = """At a meaningful change in progress (a verified save, a new form step, or a blocker that
 changes your approach), put a short paragraph in your normal text output beginning with
 the marker "CHECKPOINT:". Write it for the next session: what the site confirmed, what remains, what failed,
@@ -233,14 +218,72 @@ def clock_note(stream, tokens, started_at, timeout, now=None):
         pass
     msg = f"[clock: {elapsed_m}m/{limit_m}m elapsed ({rem_m}m left) | ~{round(used / 1000)}k/{round(tokens / 1000)}k tokens this session]"
     if tok_bucket >= 1:
-        msg += " — approaching session split; finish current step and emit CHECKPOINT:"
+        msg += " — approaching automatic session split; emit CHECKPOINT: and keep going (do not end the run or call StructuredOutput; the runner splits automatically)"
     elif rem_m <= 10:
-        msg += " — time nearly up; wrap up or emit CHECKPOINT:"
+        msg += " — time nearly up; emit CHECKPOINT: and keep going (do not stop early; only call StructuredOutput if finished or truly blocked)"
     return msg
+
+
+def _agy_pre_tool(hook_in):
+    """Antigravity PreToolUse hook: block built-in browser tools, disallowed MCP tools, and secret paths."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from formwright.drivers import AGY_BUILTIN_BROWSER_TOOLS
+    tc = hook_in.get("toolCall") or {}
+    name = tc.get("name") or ""
+    args = tc.get("args") or {}
+    if name in AGY_BUILTIN_BROWSER_TOOLS:
+        return {"decision": "deny",
+                "reason": "Built-in browser tools are disabled. Use call_mcp_tool with ServerName='pw' instead."}
+    disallowed = {t.strip() for t in (os.environ.get("FORMWRIGHT_AGY_DISALLOWED") or "").split(",") if t.strip()}
+    if name == "call_mcp_tool":
+        tname = args.get("ToolName") or args.get("toolName") or ""
+        if tname in disallowed:
+            return {"decision": "deny", "reason": f"Tool {tname} is not enabled for this run."}
+    try:
+        deny_paths = json.loads(os.environ.get("FORMWRIGHT_AGY_DENY_PATHS") or "[]")
+    except ValueError:
+        deny_paths = []
+    if deny_paths:
+        blob = json.dumps(args, ensure_ascii=False)
+        for prefix in deny_paths:
+            if prefix and prefix in blob:
+                return {"decision": "deny", "reason": "Access to run secret files is not permitted."}
+    return {"decision": "allow"}
+
+
+def _agy_post_invocation():
+    """Antigravity PostInvocation hook: enforce session splits, controller stops, and clock notes."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from formwright.drivers import last_request_tokens as _last_tokens
+    control = {}
+    if os.environ.get("FORMWRIGHT_SESSION_CONTROL"):
+        try:
+            control = json.loads(Path(os.environ["FORMWRIGHT_SESSION_CONTROL"]).read_text())
+        except (OSError, ValueError):
+            control = {}
+    if control.get("route"):
+        return {"terminationBehavior": "terminate"}
+    if not any(control.get(k) for k in ("send_pending", "approval_pending", "delivery_uncertain", "applicant_pending")):
+        stream = os.environ.get("FORMWRIGHT_SPLIT_STREAM")
+        limit = int(os.environ.get("FORMWRIGHT_SPLIT_TOKENS") or 0)
+        if stream and limit and _last_tokens(stream) >= limit:
+            return {"terminationBehavior": "terminate"}
+        if stream and os.environ.get("FORMWRIGHT_RUN_STARTED") and os.environ.get("FORMWRIGHT_RUN_TIMEOUT"):
+            note_text = clock_note(stream, limit, float(os.environ["FORMWRIGHT_RUN_STARTED"]),
+                                   float(os.environ["FORMWRIGHT_RUN_TIMEOUT"]))
+            if note_text:
+                return {"injectSteps": [{"systemMessage": {"systemMessage": note_text}}]}
+    return {}
 
 
 if __name__ == "__main__":
     hook_in = json.load(sys.stdin)
+    if "--agy-pre-tool" in sys.argv:
+        print(json.dumps(_agy_pre_tool(hook_in)))
+        sys.exit(0)
+    if "--agy-post-invocation" in sys.argv:
+        print(json.dumps(_agy_post_invocation()))
+        sys.exit(0)
     control = {}
     if os.environ.get("FORMWRIGHT_SESSION_CONTROL"):
         control = json.loads(Path(os.environ["FORMWRIGHT_SESSION_CONTROL"]).read_text())

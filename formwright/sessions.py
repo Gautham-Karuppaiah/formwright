@@ -13,6 +13,11 @@ ALLOWANCE_STOP = "application allowance exhausted"
 TIME_STOP = "application time limit reached"
 UNPRICED_STOP = "session ended without final usage; further automated spending stopped"
 SESSIONS_STOP = "session limit reached"
+# An email link (mailto:) in the run browser must never reach the desktop's mail client: a mailto: "send" sends nothing
+# and opens a draft on the user's screen. Chrome hands such links to a registered site handler before the desktop, so
+# the profile registers this one; the tab then lands on its (unreachable) address with the whole link in the query,
+# where the model and the applicant tools can read it.
+EMAIL_LINK_HANDLER = "https://formwright.invalid/email-link?link="
 
 
 def run(text, model, directory, timeout, budget, tokens, build, drive, route=None, control=None, max_sessions=8,
@@ -111,7 +116,34 @@ def browser(directory, profile=None, headless=False, args=(), config=None):
             shutil.rmtree(profile, ignore_errors=True)
 
 
+def email_link_handler(profile):
+    """Register EMAIL_LINK_HANDLER as the profile's default mailto: handler (Chrome's own pref, as a site's
+    navigator.registerProtocolHandler would store it)."""
+    prefs_path = Path(profile) / "Default" / "Preferences"
+    prefs_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        prefs = json.loads(prefs_path.read_text())
+    except (OSError, ValueError):
+        prefs = {}
+    handlers = prefs.setdefault("custom_handlers", {})
+    handlers["enabled"] = True
+    kept = [h for h in handlers.get("registered_protocol_handlers", []) if h.get("protocol") != "mailto"]
+    kept.append({"protocol": "mailto", "url": EMAIL_LINK_HANDLER + "%s", "default": True,
+                 "last_modified": "13400000000000000"})
+    handlers["registered_protocol_handlers"] = kept
+    prefs_path.write_text(json.dumps(prefs))
+
+
+def email_link(url):
+    """The mailto: link a tab's address carries when the page opened one, else None."""
+    from urllib.parse import parse_qs, urlsplit
+    if not (url or "").startswith(EMAIL_LINK_HANDLER):
+        return None
+    return (parse_qs(urlsplit(url).query).get("link") or [None])[0]
+
+
 def _browser(sync_playwright, profile, port_file, headless, args, config):
+    email_link_handler(profile)
     with sync_playwright() as pw:
         options = {"channel": "chrome", "headless": headless, "no_viewport": True,
                    "chromium_sandbox": True, **(config or {})}

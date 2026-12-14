@@ -69,10 +69,14 @@ async def _serve(spec, ready):
                     tmp.write_text(f"http://127.0.0.1:{sock.getsockname()[1]}/mcp")
                     tmp.replace(ready)
                     # stopped: leave the with-blocks, which end the server process (it runs in its own group)
-                    with anyio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as signals:
-                        async for _ in signals:
-                            server.should_exit = True
-                            break
+                    try:
+                        with anyio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as signals:
+                            async for _ in signals:
+                                server.should_exit = True
+                                break
+                    except NotImplementedError:
+                        # Windows has no signal receiver; stopping there ends the process from outside
+                        await anyio.sleep_forever()
 
 
 @contextlib.contextmanager

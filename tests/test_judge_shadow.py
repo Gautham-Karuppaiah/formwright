@@ -19,7 +19,7 @@ m._compile(fs.readFileSync(filename, 'utf8') + '\nmodule.exports = { judge };', 
 console.log(JSON.stringify(m.exports.judge(...JSON.parse(process.argv[1]))));
 """
     run = subprocess.run(["node", "-e", script, json.dumps(args)], cwd=ROOT,
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, encoding="utf-8")
     if run.returncode:
         raise AssertionError(run.stderr)
     return json.loads(run.stdout)

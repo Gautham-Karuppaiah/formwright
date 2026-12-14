@@ -60,7 +60,6 @@ def script(base):
         ("browser_click", {"target": "getByRole('checkbox').first()"}),
         ("browser_wait_for", {"time": 0.2}),
         ("browser_wait_for", {"text": "Karthik"}),
-        ("browser_run_code_unsafe", {"code": "async (page) => { return await page.locator('#t').inputValue(); }"}),
         ("browser_console_messages", {"level": "info"}),
         ("browser_file_upload", {"paths": [str(FIXTURES / "frame.html")]}),
         ("browser_navigate", {"url": f"{base}/combo.html"}),
@@ -146,7 +145,9 @@ class SameAsPlaywrightMCP(unittest.TestCase):
             return asyncio.run(run_server(argv, cls.base, cls.port, tmp, env))
 
     def differing(self, ours):
-        self.assertEqual(self.theirs[0], ours[0], "tool list")
+        # raw Node code and WebMCP calls are never offered (server.js ALWAYS_UNSAFE); every other tool is the stock one
+        stock = [n for n in self.theirs[0] if n not in ("browser_run_code_unsafe", "browser_webmcp_call")]
+        self.assertEqual(stock, ours[0], "tool list")
         for i, (t, e, x) in enumerate(ours[1]):
             print(f"=== {i} {t} error={e}\n{x}\n")
         return {i: f"--- call {i} {t}\nNPX:\n{x}\nOURS:\n{y}"

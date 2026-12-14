@@ -13,7 +13,7 @@ FILL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 
 def match(want, options):
     js = f"const {{match}} = require({json.dumps(FILL)}); console.log(JSON.stringify(match({json.dumps(want)}, {json.dumps(options)})))"
-    return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+    return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True).stdout)
 
 
 class Match(unittest.TestCase):
@@ -42,7 +42,7 @@ def text(fn, *args):
     """One of page.js's text helpers, as the tool runs it on its side."""
     js = (f"const {{defs, SEL}} = require({json.dumps(PAGE)}); const D = defs(SEL);"
           f"console.log(JSON.stringify(D[{json.dumps(fn)}](...{json.dumps(list(args))})))")
-    return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+    return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True).stdout)
 
 
 class SameText(unittest.TestCase):

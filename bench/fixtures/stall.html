@@ -1,0 +1,43 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Choice form</title>
+<style>body{font:18px sans-serif;max-width:650px;margin:40px auto}button,input{font:inherit;padding:8px;margin:5px} [role=listbox]{border:1px solid;padding:12px} [role=option]{display:block}</style></head>
+<body><div id="app"></div><script>
+const query = new URLSearchParams(location.search), variant = Number(query.get('variant') || 0);
+const sets = [
+  {parents:['Directories','Community'], children:[['Birch','Cedar'],['Orchid','Iris']], wanted:'Orchid'},
+  {parents:['Collections','Networks'], children:[['Circle','Square'],['Delta','Gamma']], wanted:'Delta'},
+  {parents:['Catalogues','Groups'], children:[['Amber','Copper'],['Maple','Willow']], wanted:'Maple'},
+];
+const source = sets[variant % sets.length];
+const config = {...source, parents:[...source.parents], children:[...source.children]};
+if(variant%2){config.parents.reverse();config.children.reverse();}
+let state={selected:'',step:1,submitted:false}, open=query.get('start')==='wrong',
+  branch=open?config.children.findIndex(children=>!children.includes(config.wanted)):null, filter='', error='';
+const escape = s => s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
+function report(){fetch('/state'+location.search,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(state)});}
+function render(){
+  let html='<h1>Choose a channel</h1><p>Directory entries and community entries are grouped separately. Only a leaf commits a selection.</p>';
+  if(state.step===1){
+    html+='<label>Name <input name="name" value="Synthetic Applicant"></label><p>Channel</p>'+
+      '<button role="combobox" aria-label="Channel" aria-haspopup="listbox" aria-controls="choices" aria-expanded="'+open+'" onclick="open=!open;filter=\'\';render()">'+escape(state.selected||'Choose a channel')+'</button>';
+    if(open){
+      html+='<div id="choices" role="listbox" aria-label="Channel choices">';
+      if(branch!==null) html+='<button onclick="branch=null;filter=\'\';render()">Back to categories</button>';
+      html+='<label>Filter choices <input role="combobox" aria-label="Filter choices" value="'+escape(filter)+'" oninput="filter=this.value;options()"></label><div id="options"></div></div>';
+    }
+    html+='<button onclick="next()">Next</button><p role="alert">'+error+'</p><a href="#reference">Reference: '+config.wanted+'</a>';
+  }else if(!state.submitted){
+    html='<h1>Review</h1><p>Name: Synthetic Applicant</p><p>Channel: '+escape(state.selected)+'</p><button onclick="send()">Submit</button>';
+  }else html='<h1>Confirmed</h1><p>Your synthetic form was submitted successfully.</p>';
+  document.getElementById('app').innerHTML=html;
+  if(open&&state.step===1) options();
+}
+function options(){
+  const entries=branch===null?config.parents:config.children[branch];
+  document.getElementById('options').innerHTML=entries.map((text,index)=>({text,index})).filter(x=>x.text.toLowerCase().includes(filter.toLowerCase()))
+    .map(x=>'<button role="option" aria-selected="false" onclick="choose('+x.index+')">'+escape(x.text)+'</button>').join('');
+}
+function choose(index){if(branch===null){branch=index;filter='';}else{state.selected=config.children[branch][index];open=false;filter='';}render();report();}
+function next(){if(!state.selected){error='Choose a child option before continuing.';render();return;}state.step=2;open=false;render();report();}
+async function send(){if(state.submitted)return;const r=await fetch('/send'+location.search,{method:'POST',body:JSON.stringify(state)});if(r.ok){state.submitted=true;render();report();}}
+render();report();
+</script></body></html>

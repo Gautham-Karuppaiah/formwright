@@ -67,7 +67,7 @@ class Handoff(unittest.TestCase):
         for threshold, stop in [(80000, True), (80001, False)]:
             with self.subTest(threshold=threshold):
                 _, env = handoff.hook_settings(p, threshold)
-                r = subprocess.run([sys.executable, handoff.__file__], input="{}", text=True,
+                r = subprocess.run([sys.executable, handoff.__file__], input="{}", text=True, encoding="utf-8",
                                    capture_output=True, env={**os.environ, **env}, check=True)
                 self.assertEqual(bool(r.stdout), stop)
                 if stop:
@@ -127,7 +127,7 @@ class Handoff(unittest.TestCase):
         for state, stop in [({"route": "sonnet"}, True), ({"send_pending": True}, False)]:
             control.write_text(json.dumps(state))
             _, env = handoff.hook_settings(p, 80000, control)
-            r = subprocess.run([sys.executable, handoff.__file__], input="{}", text=True, capture_output=True,
+            r = subprocess.run([sys.executable, handoff.__file__], input="{}", text=True, encoding="utf-8", capture_output=True,
                                env={**os.environ, **env}, check=True)
             self.assertEqual(bool(r.stdout), stop)
 
@@ -145,7 +145,7 @@ class Handoff(unittest.TestCase):
         _, env = handoff.hook_settings(p, 90000, started_at=t0, timeout=6000)
         r = subprocess.run([sys.executable, handoff.__file__],
                            input=json.dumps({"hook_event_name": "PostToolUse"}),
-                           text=True, capture_output=True, env={**os.environ, **env}, check=True)
+                           text=True, encoding="utf-8", capture_output=True, env={**os.environ, **env}, check=True)
         out = json.loads(r.stdout)
         ctx = out["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUse")

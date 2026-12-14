@@ -28,7 +28,7 @@ LIST_LITERAL = re.compile(r"""(['"`])(?:(?!\1).)*,(?:(?!\1).)*(\[role=(option|ra
 
 
 def node(js):
-    return subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True, cwd=PWMCP).stdout
+    return subprocess.run(["node", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True, cwd=PWMCP).stdout
 
 
 class Definitions(unittest.TestCase):

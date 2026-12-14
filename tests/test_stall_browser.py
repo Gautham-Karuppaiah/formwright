@@ -207,7 +207,7 @@ class StallBrowser(unittest.TestCase):
                             return match[1]
 
                         def hook():
-                            result = subprocess.run([sys.executable, handoff.__file__], input='{}', text=True,
+                            result = subprocess.run([sys.executable, handoff.__file__], input='{}', text=True, encoding="utf-8",
                                 capture_output=True, env=environment, check=True)
                             if result.stdout:
                                 output = json.loads(result.stdout)

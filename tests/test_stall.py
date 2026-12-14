@@ -157,7 +157,7 @@ class Stall(unittest.TestCase):
             _, env = handoff.hook_settings(stream, 80000, path)
 
             def hook():
-                return subprocess.run([sys.executable, handoff.__file__], input="{}", text=True,
+                return subprocess.run([sys.executable, handoff.__file__], input="{}", text=True, encoding="utf-8",
                                       capture_output=True, env={**os.environ, **env}, check=True).stdout
 
             for i, e in enumerate(cycle()):

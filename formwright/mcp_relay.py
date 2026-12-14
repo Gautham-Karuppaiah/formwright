@@ -98,13 +98,15 @@ def relay(entry, cwd, log):
             raise RuntimeError(f"the browser server relay did not start in 60 s; see {log}")
         yield {"type": "http", "url": ready.read_text()}
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(p.pid, signal.SIGTERM)
+        # an already-ended process: ProcessLookupError on POSIX, access denied on Windows
+        if p.poll() is None:
+            with contextlib.suppress(OSError):
+                os.kill(p.pid, signal.SIGTERM)
         try:
             p.wait(10)
         except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGKILL)
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signal.SIGKILL) if hasattr(os, "killpg") else p.kill()
             p.wait()
         spec.unlink(missing_ok=True)
 

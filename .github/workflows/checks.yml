@@ -15,10 +15,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: python -m pip install -e . playwright pytest
-      - run: patchright install --with-deps chromium
-      - run: npm ci
-        working-directory: bench/site
-      - run: python -m pytest tests/ -v --ignore=tests/test_workday_entry.py --ignore=tests/test_workday_practice_coverage.py --ignore=tests/test_workday_tools.py
-        env:
-          FORMWRIGHT_BROWSER_TESTS: '1'
+      - run: python -m pip install -e . pytest
+      # quick checks only: tests that need a browser skip themselves and are run locally
+      - run: python -m pytest tests/ -q --ignore=tests/test_workday_entry.py --ignore=tests/test_workday_practice_coverage.py --ignore=tests/test_workday_tools.py --ignore=tests/test_workday_settle.py

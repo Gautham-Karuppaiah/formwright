@@ -210,6 +210,73 @@ function defs(S) {
     return items.map(({ name, iso }) => ({ name, iso }));
   };
   D.calendarItem = (e, [prior, choice]) => D.calendarItems(e, prior).find(x => choice.iso ? x.iso === choice.iso : x.name === choice.name)?.el || null;
+  // A month's name or its start ("Nov", "Sept") -> 0-11; -1 for anything else.
+  const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+  D.monthIndex = t => {
+    const w = D.clean(t || '').toLowerCase().replace(/\.$/, '');
+    return w.length >= 3 ? MONTHS.findIndex(m => m.startsWith(w)) : -1;
+  };
+  // A calendar drawn as a table of day numbers whose days are not named as dates: the one shown table (or grid) of
+  // at least 28 numbered cells, outside the box, preferring one drawn since `prior`; the panel is the table's widest
+  // ancestor that holds neither the box nor a field that was there before. What it shows is read from the panel
+  // alone: the month and year from its own month list and year list (lists whose every option is a month name, or a
+  // year), else from its text ("November 2004"); its previous and next controls by their names; its days as the run
+  // of numbered cells counting up from 1 (cells of the months around it are not part of the run).
+  D.calendarParts = (e, prior) => {
+    const was = new Set(prior || []);
+    const doc = e.ownerDocument;
+    const number = x => /^\d{1,2}$/.test(D.clean(x.innerText || ''));
+    const tables = [...doc.querySelectorAll('table,[role=grid]')].filter(t => D.seen(t) && !t.contains(e) &&
+      [...t.querySelectorAll('td,[role=gridcell]')].filter(number).length >= 28);
+    const fresh = tables.filter(t => !was.has(t));
+    const table = tables.length === 1 ? tables[0] : fresh.length === 1 ? fresh[0] : null;
+    if (!table) return null;
+    let root = table;
+    for (let p = root.parentElement; p && p !== doc.body && !p.contains(e); p = p.parentElement) {
+      if ([...p.querySelectorAll(D.FIELD)].some(x => was.has(x) && D.seen(x))) break;
+      root = p;
+    }
+    const lists = [...root.querySelectorAll('select')].filter(s => D.seen(s) && s.options.length && !table.contains(s));
+    const monthList = lists.find(s => [...s.options].every(o => D.monthIndex(o.text) >= 0)) || null;
+    const yearList = lists.find(s => [...s.options].every(o => /^\d{4}$/.test(D.clean(o.text)))) || null;
+    let m = monthList ? D.monthIndex(monthList.selectedOptions[0]?.text) : -1;
+    let y = yearList ? +D.clean(yearList.selectedOptions[0]?.text || '') : NaN;
+    if (m < 0 || !(y > 0)) {
+      const words = [];
+      for (const walk = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT); walk.nextNode();) {
+        const p = walk.currentNode.parentElement;
+        if (p && D.seen(p) && !table.contains(p) && !p.closest('select')) words.push(walk.currentNode.nodeValue);
+      }
+      const said = D.clean(words.join(' '));
+      if (m < 0) m = (said.match(/[a-z]{3,9}\.?/gi) || []).map(D.monthIndex).find(i => i >= 0) ?? -1;
+      if (!(y > 0)) y = +(said.match(/\b(1[89]|20|21)\d{2}\b/) || [NaN])[0];
+    }
+    const named = x => D.clean(D.labelOf(x) || x.getAttribute('title') || x.innerText || '');
+    const moves = [...root.querySelectorAll('a,button,[role=button]')].filter(x => D.seen(x) && !table.contains(x));
+    const prev = moves.find(x => /\bprev(ious)?\b|^[‹«<]$/i.test(named(x)) && !/\byear\b/i.test(named(x))) || null;
+    const next = moves.find(x => /\bnext\b|^[›»>]$/i.test(named(x)) && !/\byear\b/i.test(named(x))) || null;
+    const cells = [...table.querySelectorAll('td,[role=gridcell]')].filter(number)
+      .map(c => ({ n: +D.clean(c.innerText), el: c.querySelector('a,button,[role=button]') || c }));
+    const start = cells.findIndex(c => c.n === 1);
+    const days = [];
+    for (let i = start; i >= 0 && i < cells.length && cells[i].n === days.length + 1; i++) days.push(cells[i]);
+    return { root, monthList, yearList, prev, next, days, m, y };
+  };
+  // What the calendar shows, as plain data: { y, m (0-11), days: [1..n], months / years: what its lists offer, in
+  // order (null without the list), prev, next: whether it has them }; null when no such calendar is shown.
+  D.calendarView = (e, prior) => {
+    const c = D.calendarParts(e, prior);
+    return c && { y: c.y, m: c.m, days: c.days.map(d => d.n), prev: !!c.prev, next: !!c.next,
+                  months: c.monthList ? [...c.monthList.options].map(o => D.monthIndex(o.text)) : null,
+                  years: c.yearList ? [...c.yearList.options].map(o => +D.clean(o.text)) : null };
+  };
+  // One control of that calendar: 'month' / 'year' (its list), 'prev' / 'next', or a day number.
+  D.calendarControl = (e, [prior, what]) => {
+    const c = D.calendarParts(e, prior);
+    if (!c) return null;
+    if (typeof what === 'number') return c.days.find(d => d.n === what)?.el || null;
+    return { month: c.monthList, year: c.yearList, prev: c.prev, next: c.next }[what] || null;
+  };
   D.submits = e => { const b = e.closest('button,input'); return !!b?.form && /^(submit|image)$/.test(b.type); };
   // Saved pieces are read separately; input queries, labels, hints and offered options are not records.
   // the lists a control names as its own popup (aria-controls / aria-owns, on it or on the box in it)

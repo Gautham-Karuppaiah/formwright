@@ -844,6 +844,8 @@ class Field {
     // a control that won't take the focus gets no keys, only the click
     let items = [];
     if (await this.ev(FOCUS).catch(() => false)) {
+      // what the focus alone drew (a popup shown on focus) is the field's own, as what a click draws
+      if (this.rebase) { await this.settle(); await this.rebase(); }
       await this.key('ArrowDown');
       items = await this.poll(before);
     }
@@ -1231,12 +1233,16 @@ function heldDate(rb) {
   return rb.value || rb.query || rb.display || '';
 }
 
-// Type a complete date first; if leaving drops it, follow the calendar's own named date controls.
+// Type a complete date first; if leaving drops it, or the box takes no typing, follow the calendar it opens.
 async function fillDate(f, value) {
   const order = await f.ev(inPage(e => D.dateOrder(e))).catch(() => null);
   const iso = answerDate(value, order);
   // an answer that names no whole date (a month, a year): the box is filled as what its marks say it is otherwise
   if (!iso) return await f.ev(inPage(e => D.marksList(e))).catch(() => false) ? fillChoice(f, value) : fillText(f, String(value));
+  if (f.info.typeable === false) {
+    f.did.push('the box takes no typing; opened its calendar');
+    return followCalendar(f, iso, { order });
+  }
   const before = await f.items();
   await fillText(f, String(value));
   f.did.push(`typed the whole date ${JSON.stringify(value)}`);
@@ -1251,14 +1257,42 @@ async function fillDate(f, value) {
   if (dateKeys(held, order).includes(iso)) return { date: iso, typed: String(value), order };
   f.did.push(held ? `the box holds ${JSON.stringify(String(held))} after leaving, which the tool does not read as that date; followed its calendar`
                   : 'the box did not keep that date after leaving; followed its calendar');
+  return followCalendar(f, iso, { order, typed: String(value) });
+}
+
+// Open the box's calendar with a click and walk it to the date: a day named as that date is pressed; else the
+// calendar's own month and year lists are set, or its previous / next controls pressed, until it shows that month,
+// and its day is pressed. What the click drew is the field's own (rebase). Stops when a move changes nothing.
+async function followCalendar(f, iso, claim) {
   await f.clickEl(await f.target(), () => f.target());
   await f.settle();
+  if (f.rebase) await f.rebase();
+  const want = { y: +iso.slice(0, 4), m: +iso.slice(5, 7) - 1, d: +iso.slice(8, 10) };
   const visited = new Set();
+  let view = null;
   while (f.left() > 0 && !f.ctl.reactionNote) {
     const items = await f.ev(inPage((e, old) => D.calendarState(e, old)), f.prior);
-    const panel = JSON.stringify(items);
+    view = items.some(x => x.iso) ? null : await f.ev(inPage((e, old) => D.calendarView(e, old)), f.prior);
+    const panel = JSON.stringify([items, view]);
     if (visited.has(panel)) break;
     visited.add(panel);
+    if (view) {
+      const move = calendarMove(view, want);
+      if (!move) break;
+      const find = () => f.evh(inPage((e, arg) => D.calendarControl(e, arg)), [f.prior, move.control]);
+      const el = await find();
+      if (!el) break;
+      if (move.option != null) {
+        await f.act(el, t => t.selectOption({ index: move.option }, { timeout: f.actionTimeout }), find, 'chose');
+        f.did.push(`chose ${JSON.stringify(move.say)} in the calendar's ${move.control} list`);
+      } else {
+        await f.clickEl(el, find);
+        if (move.day) { f.did.push(`picked day ${want.d} of the calendar's ${move.say}`); return { ...claim, date: iso, viaCalendar: true }; }
+        f.did.push(`pressed the calendar's ${JSON.stringify(move.say)}`);
+      }
+      await f.settle();
+      continue;
+    }
     const day = items.find(x => x.iso === iso);
     let choice = day;
     if (!choice) {
@@ -1276,11 +1310,36 @@ async function fillDate(f, value) {
     const el = await find();
     if (!el) break;
     await f.clickEl(el, find);
-    if (day) { f.did.push(`picked calendar date ${JSON.stringify(day.name)}`); return { date: iso, typed: String(value), viaCalendar: true, order }; }
+    if (day) { f.did.push(`picked calendar date ${JSON.stringify(day.name)}`); return { ...claim, date: iso, viaCalendar: true }; }
     f.did.push(`pressed the calendar's ${JSON.stringify(choice.name)}`);
     await f.settle();
   }
-  return { date: iso, typed: String(value), order };
+  if (view) f.did.push(`the calendar shows ${view.m >= 0 ? MONTH_NAMES[view.m] + ' ' : ''}${view.y > 0 ? view.y : ''}`.trim() +
+                       (view.y === want.y && view.m === want.m ? `; day ${want.d} is not among its days` : '; no move of its own reaches the answer\'s month'));
+  else f.did.push('no calendar the tool can read opened, or it reached no day named as that date');
+  return { ...claim, date: iso };
+}
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// The next move in a calendar read as `view` (D.calendarView) towards `want` {y, m (0-11), d}: its year list first
+// (the year it offers closest to the answer's), then its month list, else previous / next by month; the day once it
+// shows the month. null when no move gets closer.
+function calendarMove(view, want) {
+  if (view.y === want.y && view.m === want.m)
+    return view.days.includes(want.d) ? { control: want.d, day: true, say: `${MONTH_NAMES[want.m]} ${want.y}` } : null;
+  if (view.years && view.y !== want.y) {
+    const best = view.years.reduce((b, y, i) => Math.abs(y - want.y) < Math.abs(view.years[b] - want.y) ? i : b, 0);
+    if (view.years[best] !== view.y) return { control: 'year', option: best, say: String(view.years[best]) };
+  }
+  if (view.months && view.m !== want.m && (view.y === want.y || !(view.y > 0) || (!view.prev && !view.next))) {
+    const i = view.months.indexOf(want.m);
+    if (i >= 0) return { control: 'month', option: i, say: MONTH_NAMES[want.m] };
+  }
+  if (!(view.y > 0) || view.m < 0) return null;
+  const diff = (want.y * 12 + want.m) - (view.y * 12 + view.m);
+  const control = diff > 0 ? 'next' : 'prev';
+  return view[control] ? { control, say: diff > 0 ? 'next month' : 'previous month' } : null;
 }
 
 async function fillDatePart(f, value) {
@@ -1957,9 +2016,12 @@ async function watchFor(f, tab, h, peers, rb0, before) {
   let now = base;
   const url0 = tab.page.url();
   const went = () => { if (tab.page.url() !== url0) throw new Error(`the page went to ${tab.page.url().slice(0, 120)}`); };
+  // the fields that appeared when the field was opened are its own (a calendar's month list): moves change them
+  const opened = new Set();
+  const outside = s => ({ ...s, controls: Object.fromEntries(Object.entries(s.controls).filter(([k]) => !opened.has(k))) });
   f.watch = async () => {
     went();
-    const fx = changes(now, await pageState(tab.page, h, peers), rb0.errors || []);
+    const fx = changes(outside(now), outside(await pageState(tab.page, h, peers)), rb0.errors || []);
     const other = fx.out.filter(p => !p.startsWith('a list of options is open'));
     if (other.length) throw new Error(`the page changed elsewhere: ${other.join('; ')}`);
   };
@@ -1968,7 +2030,8 @@ async function watchFor(f, tab, h, peers, rb0, before) {
   f.rebase = async () => {
     went();
     const next = await pageState(tab.page, h, peers);
-    const bad = changes(now, next, rb0.errors || []).out.filter(p => /^(fields went away|other fields changed)/.test(p));
+    for (const k of Object.keys(next.controls)) if (!(k in now.controls)) opened.add(k);
+    const bad = changes(outside(now), outside(next), rb0.errors || []).out.filter(p => /^(fields went away|other fields changed)/.test(p));
     if (bad.length) throw new Error(`opening it changed the page elsewhere: ${bad.join('; ')}`);
     now = next;
   };
@@ -1999,7 +2062,9 @@ async function fillOther(f, value, { h }) {
                              : `a ${info.tag}${info.text ? ` reading ${JSON.stringify(info.text)}` : ''} that says a click opens a ${info.pop}`;
   if ((info.readonly || info.pop) && PROBE && String(value).trim())
     return { blocked: 'the control needs a different kind of input', untouched: true,
-             asList: { kind: 'choice', typeable: false, restore: false, why: `${what}; opened it to pick the answer` } };
+             asList: info.readonly && answerDate(value)
+               ? { kind: 'date', typeable: false, restore: false, why: `${what}; the answer is a date` }
+               : { kind: 'choice', typeable: false, restore: false, why: `${what}; opened it to pick the answer` } };
   if (info.readonly || info.pop) {
     f.did.push(`${what}; touched nothing: click it and pick the answer in what opens`);
     return { blocked: f.did.at(-1), untouched: true };
@@ -2298,9 +2363,12 @@ async function prove(f, claim, { rb0, late = false }) {
   if (rb.open) return doubt('the field still has an open popup');
   if (claim.date) {
     const held = heldDate(rb);
-    // the answer's own text, as given, is read as the answer was; other text that may be the date read either way,
-    // or that the tool can't read as a date, proves neither
-    const can = String(held ?? '').trim() === String(claim.typed ?? '').trim() ? [claim.date] : dateKeys(held, claim.order);
+    // the answer's own text, as given, is read as the answer was; text the box took from the calendar day the tool
+    // pressed is read as that day when it can be; other text that may be the date read either way, or that the tool
+    // can't read as a date, proves neither
+    const keys = dateKeys(held, claim.order);
+    const can = String(held ?? '').trim() === String(claim.typed ?? '').trim() ? [claim.date]
+              : claim.viaCalendar && keys.includes(claim.date) ? [claim.date] : keys;
     if (can.length > 1 && can.includes(claim.date))
       return result('unknown', `it holds ${JSON.stringify(String(held))}, which reads as either ${can.join(' or ')}; nothing on the page says which`);
     if (!can.length && String(held ?? '').trim())

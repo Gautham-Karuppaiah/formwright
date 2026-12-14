@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Read-only date boxes answered from a calendar with month and year lists</title>
+<!--
+Traits:
+  - each date question is a plain read-only text box (no role, no popup marks) named by its label
+  - one calendar panel sits hidden at the end of the page from the start; focusing or pressing a box shows it below
+    that box and draws its contents anew on every change: a "Prev" link and a "Next" link (title and text only), a
+    native month list (short month names) and a native year list (ten years either side of the year shown), then a
+    table of weekday headings and one link per day whose text is only the day number; days of the months around it
+    are empty cells
+  - choosing a month or year in the lists redraws the panel on that month; Prev / Next move one month
+  - a day link sets the box to the date as the page writes it, closes the panel and records the date; Tab or a press
+    outside closes it without a change
+  - the calendar opens on the month of the date the box holds, else on the current month of 2026-12
+  - the box takes no typing
+  - one box starts empty and writes dates as "20 November 2004"; the other holds "16 June 2014" and writes "01/08/2022"
+All questions are filled in one call with refs from one snapshot. What each would send is in HARD.sent (ISO dates).
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .q { margin: 0 0 26px; width: 480px; }
+  .label { margin-bottom: 4px; }
+  .q input { width: 200px; font: inherit; padding: 6px; }
+  #picker { position: absolute; background: #fff; border: 1px solid #666; padding: 8px; z-index: 10; width: 260px; display: none; }
+  #picker .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  #picker table { border-collapse: collapse; width: 100%; }
+  #picker td, #picker th { text-align: center; padding: 2px; }
+  #picker td a { display: block; padding: 3px; }
+</style>
+<form id="form" onsubmit="return false"></form>
+<div id="picker" class="cal"></div>
+<script src="hard_common.js"></script>
+<script>
+  const form = document.getElementById('form');
+  const picker = document.getElementById('picker');
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const pad = n => String(n).padStart(2, '0');
+  const iso = d => `${d.y}-${pad(d.m + 1)}-${pad(d.d)}`;
+  let open = null;   // { inp, st, view: {y, m} }
+
+  function hide() { if (open) { picker.style.display = 'none'; picker.innerHTML = ''; open = null; } }
+
+  function draw() {
+    const { y, m } = open.view;
+    picker.innerHTML = '';
+    const head = document.createElement('div'); head.className = 'head';
+    const step = (label, dm) => {
+      const a = document.createElement('a'); a.href = '#'; a.title = label; a.textContent = label;
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        let mm = open.view.m + dm, yy = open.view.y;
+        if (mm < 0) { mm = 11; yy--; } if (mm > 11) { mm = 0; yy++; }
+        open.view = { y: yy, m: mm }; draw();
+      });
+      return a;
+    };
+    const ms = document.createElement('select');
+    MON.forEach((t, i) => ms.add(new Option(t, String(i), false, i === m)));
+    ms.addEventListener('change', () => { open.view = { y: open.view.y, m: +ms.value }; draw(); });
+    const ys = document.createElement('select');
+    for (let yy = y - 10; yy <= y + 10; yy++) ys.add(new Option(String(yy), String(yy), false, yy === y));
+    ys.addEventListener('change', () => { open.view = { y: +ys.value, m: open.view.m }; draw(); });
+    const title = document.createElement('span'); title.append(ms, ' ', ys);
+    head.append(step('Prev', -1), title, step('Next', 1));
+    picker.append(head);
+    const t = document.createElement('table');
+    const hr = t.createTHead().insertRow();
+    for (const d of ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']) { const th = document.createElement('th'); th.textContent = d; hr.append(th); }
+    const tb = t.createTBody();
+    const first = new Date(y, m, 1).getDay(), days = new Date(y, m + 1, 0).getDate();
+    let row = tb.insertRow();
+    for (let i = 0; i < first; i++) row.insertCell().innerHTML = '&nbsp;';
+    for (let d = 1; d <= days; d++) {
+      if ((first + d - 1) % 7 === 0 && d > 1) row = tb.insertRow();
+      const a = document.createElement('a'); a.href = '#'; a.textContent = String(d);
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        const st = open.st, inp = open.inp;
+        st.date = { y, m, d }; inp.value = st.write(st.date); HARD.send(st.label, iso(st.date)); hide();
+      });
+      row.insertCell().append(a);
+    }
+    while (row.cells.length < 7) row.insertCell().innerHTML = '&nbsp;';
+    picker.append(t);
+  }
+
+  function show(inp, st) {
+    if (open && open.inp === inp) return;
+    hide();
+    const r = inp.getBoundingClientRect();
+    picker.style.left = (r.left + scrollX) + 'px'; picker.style.top = (r.bottom + scrollY + 2) + 'px';
+    picker.style.display = 'block';
+    const v = st.date || { y: 2026, m: 11 };
+    open = { inp, st, view: { y: v.y, m: v.m } };
+    draw();
+  }
+
+  // a press outside the box and the panel closes it, as does Tab
+  document.addEventListener('mousedown', e => { if (open && e.target !== open.inp && !picker.contains(e.target)) hide(); });
+
+  function dateQ(label, write, start) {
+    const { body, labelId } = HARD.q(form, label);
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.readOnly = true; inp.setAttribute('aria-labelledby', labelId); inp.autocomplete = 'off';
+    const st = { label, date: start, write };
+    if (start) { inp.value = write(start); HARD.send(label, iso(start)); }
+    inp.addEventListener('focus', () => show(inp, st));
+    inp.addEventListener('mousedown', () => show(inp, st));
+    inp.addEventListener('keydown', e => { if (e.key === 'Tab' || e.key === 'Escape') hide(); });
+    body.append(inp);
+  }
+
+  dateQ('Date of Birth', d => `${d.d} ${MONTH[d.m]} ${d.y}`, null);
+  dateQ('Start of Course', d => `${pad(d.d)}/${pad(d.m + 1)}/${d.y}`, { y: 2014, m: 5, d: 16 });
+</script>

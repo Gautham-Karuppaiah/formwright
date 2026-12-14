@@ -1235,7 +1235,8 @@ function heldDate(rb) {
 async function fillDate(f, value) {
   const order = await f.ev(inPage(e => D.dateOrder(e))).catch(() => null);
   const iso = answerDate(value, order);
-  if (!iso) return fillText(f, String(value));
+  // an answer that names no whole date (a month, a year): the box is filled as what its marks say it is otherwise
+  if (!iso) return await f.ev(inPage(e => D.marksList(e))).catch(() => false) ? fillChoice(f, value) : fillText(f, String(value));
   const before = await f.items();
   await fillText(f, String(value));
   f.did.push(`typed the whole date ${JSON.stringify(value)}`);

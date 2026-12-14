@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A date asked as a month list and a year list</title>
+<!--
+Traits:
+  - "Start Date" is two typeable boxes marked role=combobox (aria-autocomplete=list), named "Start Date Month" and
+    "Start Date Year"; the group's name holds the word "Date"
+  - each box draws its part's name ("Month", "Year") as plain text inside the field, over the box
+  - typing filters a listbox of options below the box; pressing an option writes its text into the box and closes
+    the list; leaving a box whose text is no option empties it
+  - while only one part is set, the page shows "You need to enter the whole date otherwise the date won't be saved."
+  - each part records its own pick; the date records only when both parts are picked
+What each would send is in HARD.sent.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 30px; }
+  .part { position: relative; display: inline-block; margin-right: 12px; }
+  .part .name { position: absolute; left: 6px; top: 2px; font-size: 11px; color: #666; }
+  .part input { font: inherit; padding: 14px 6px 4px; width: 180px; }
+  .list { position: absolute; left: 0; top: 100%; background: #fff; border: 1px solid #666; max-height: 180px;
+          overflow: auto; margin: 0; padding: 0; list-style: none; width: 200px; z-index: 5; }
+  .list li { padding: 3px 6px; cursor: pointer; }
+  .msg { color: #a00; margin-top: 6px; }
+</style>
+<form id="form" onsubmit="return false"><div id="more"></div></form>
+<script src="hard_common.js"></script>
+<script>
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+                  'November', 'December'];
+  const YEARS = Array.from({ length: 81 }, (_, i) => String(2030 - i));
+  const more = document.getElementById('more');
+
+  function dateGroup(name) {
+    const g = document.createElement('div'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', name);
+    g.innerHTML = `<div>${name}</div>`;
+    const row = document.createElement('div'), msg = document.createElement('div');
+    msg.className = 'msg'; msg.setAttribute('aria-live', 'polite');
+    const got = {};
+    const update = () => {
+      const both = got.Month && got.Year, one = got.Month || got.Year;
+      msg.textContent = one && !both ? "You need to enter the whole date otherwise the date won't be saved." : '';
+      HARD.send(name, both ? `${got.Month} ${got.Year}` : '');
+    };
+    for (const [part, options] of [['Month', MONTHS], ['Year', YEARS]]) {
+      const key = `${name} ${part}`;
+      HARD.sent[key] = '';
+      const wrap = document.createElement('div'); wrap.className = 'part';
+      const inp = document.createElement('input');
+      inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-autocomplete', 'list');
+      inp.setAttribute('aria-expanded', 'false'); inp.setAttribute('aria-label', key); inp.autocomplete = 'off';
+      const list = document.createElement('ul'); list.className = 'list'; list.id = key.replace(/\s/g, '-') + '-list';
+      list.setAttribute('role', 'listbox'); inp.setAttribute('aria-controls', list.id);
+      const set = v => { got[part] = v; HARD.sent[key] = v; HARD.mirror(); update(); };
+      const close = () => { list.remove(); inp.setAttribute('aria-expanded', 'false'); };
+      const open = () => {
+        const t = inp.value.trim().toLowerCase();
+        list.innerHTML = '';
+        for (const o of options.filter(o => o.toLowerCase().startsWith(t))) {
+          const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = o;
+          li.addEventListener('mousedown', ev => { ev.preventDefault(); inp.value = o; set(o); close(); });
+          list.append(li);
+        }
+        wrap.append(list); inp.setAttribute('aria-expanded', 'true');
+      };
+      inp.addEventListener('input', open);
+      inp.addEventListener('blur', () => {
+        close();
+        if (!options.includes(inp.value)) { inp.value = ''; set(''); }
+      });
+      const label = document.createElement('div'); label.className = 'name'; label.textContent = part;
+      wrap.append(label, inp);
+      row.append(wrap);
+    }
+    g.append(row, msg);
+    more.append(g);
+  }
+  dateGroup('Start Date');
+  dateGroup('End Date');
+</script>

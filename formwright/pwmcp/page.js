@@ -144,6 +144,11 @@ function defs(S) {
     const scope = e.parentElement;
     return !!scope && [...scope.querySelectorAll('*')].some(x => D.seen(x) && !x.children.length && /^(searching|loading|please wait)\b/i.test(D.clean(x.innerText)));
   };
+  // a box that marks a list of options as its popup (a combobox, a listbox or menu popup, typeahead suggestions)
+  D.marksList = e => {
+    const pop = e.getAttribute('aria-haspopup'), auto = e.getAttribute('aria-autocomplete');
+    return e.getAttribute('role') === 'combobox' || (!!pop && pop !== 'false' && pop !== 'dialog') || (!!auto && auto !== 'none');
+  };
   D.dateHint = e => {
     const cell = e.closest('td,[role=cell],[role=gridcell]');
     const header = cell?.closest('table')?.tHead?.rows[0]?.cells[cell.cellIndex]?.innerText || '';
@@ -312,11 +317,11 @@ function defs(S) {
     if ((tag === 'input' && type === 'range') || role === 'slider')
       return { ...base, kind: 'slider', min: el.getAttribute('min') ?? el.getAttribute('aria-valuemin'),
                max: el.getAttribute('max') ?? el.getAttribute('aria-valuemax') };
-    const pop = el.getAttribute('aria-haspopup'), auto = el.getAttribute('aria-autocomplete');
+    const pop = el.getAttribute('aria-haspopup');
     const typeable = (tag === 'input' && !el.readOnly && !/^(button|submit|reset|image|color)$/.test(type)) ||
                      (tag === 'textarea' && !el.readOnly) || el.isContentEditable;
     if (typeable && /^(|text)$/.test(type) && D.dateHint(el)) return { ...base, kind: 'date', typeable: true };
-    if (role === 'combobox' || (pop && pop !== 'false' && pop !== 'dialog') || (auto && auto !== 'none'))
+    if (D.marksList(el))
       return { ...base, kind: 'choice', typeable,
                many: el.getAttribute('aria-multiselectable') === 'true' ||
                      !!D.byId(el, el.getAttribute('aria-controls') || '-')?.matches('[aria-multiselectable=true]') };

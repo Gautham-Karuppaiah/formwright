@@ -1219,9 +1219,22 @@ function dateKeys(value, order = null) {
   return (fixed === 'dmy' ? [dmy] : fixed === 'mdy' ? [mdy] : [dmy, mdy]).filter(Boolean);
 }
 
+// The date an answer names: read in the order the field states, or that a number past 12 fixes; when neither
+// decides, day first.
+function answerDate(value, order = null) {
+  const keys = dateKeys(value, order);
+  return keys.length === 1 ? keys[0] : dateKey(value);
+}
+
+// A date box's text: its value, the typed text of a search-type box, or what a box that opens a calendar shows.
+function heldDate(rb) {
+  return rb.value || rb.query || rb.display || '';
+}
+
 // Type a complete date first; if leaving drops it, follow the calendar's own named date controls.
 async function fillDate(f, value) {
-  const iso = dateKey(value);
+  const order = await f.ev(inPage(e => D.dateOrder(e))).catch(() => null);
+  const iso = answerDate(value, order);
   if (!iso) return fillText(f, String(value));
   const before = await f.items();
   await fillText(f, String(value));
@@ -1233,8 +1246,7 @@ async function fillDate(f, value) {
   await f.leave();
   await f.settle();
   const rb = await f.read();
-  const held = rb.value || rb.query;
-  const order = await f.ev(inPage(e => D.dateOrder(e))).catch(() => null);
+  const held = heldDate(rb);
   if (dateKeys(held, order).includes(iso)) return { date: iso, typed: String(value), order };
   f.did.push(held ? `the box holds ${JSON.stringify(String(held))} after leaving, which the tool does not read as that date; followed its calendar`
                   : 'the box did not keep that date after leaving; followed its calendar');
@@ -2159,9 +2171,9 @@ function compareDigits(answer, reading) {
   return digits(reading.value) && digits(answer) && +digits(reading.value) === +digits(answer) ? 'shows' : 'other';
 }
 function compareDate(answer, reading, facts) {
-  const want = dateKey(answer);
+  const want = answerDate(answer, facts.order);
   if (!want) return compareText(answer, reading, facts);
-  if (dateKey(reading.value ?? reading.query) !== want) return 'other';
+  if (!dateKeys(heldDate(reading), facts.order).includes(want)) return 'other';
   return reading.value == null && facts.typed != null && sameText(reading.query, facts.typed) ? 'typed-only' : 'shows';
 }
 function compareFiles(answer, reading) {
@@ -2284,7 +2296,7 @@ async function prove(f, claim, { rb0, late = false }) {
     return doubt('the page reports a new validation error');
   if (rb.open) return doubt('the field still has an open popup');
   if (claim.date) {
-    const held = rb.value ?? rb.query;
+    const held = heldDate(rb);
     // the answer's own text, as given, is read as the answer was; other text that may be the date read either way,
     // or that the tool can't read as a date, proves neither
     const can = String(held ?? '').trim() === String(claim.typed ?? '').trim() ? [claim.date] : dateKeys(held, claim.order);

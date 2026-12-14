@@ -6,6 +6,10 @@ the answer.
 - Joining date "03/14/2025": 14 can only be the day: ok.
 - Arrival date "04/03/2025" with placeholder DD/MM/YYYY, Departure date "03/04/2025" described as mm/dd/yyyy: ok.
 - Return date: the page wrote the day after ("05/03/2025"), neither reading is the answer: NOT DONE.
+- Visit date, a box that opens a calendar, rewritten "04/03/2025" under placeholder DD/MM/YYYY: its shown text is
+  read as the date: ok.
+- Leave date, a box that opens a calendar, answer given month first as numbers ("11/20/2004": 20 is the day): read as
+  that date; the box shows only the typed text, which proves no saved choice: UNSURE, never NOT DONE.
 Needs a browser: FORMWRIGHT_BROWSER_TESTS=1.
 """
 import os
@@ -17,7 +21,8 @@ from verdict_support import BROWSER, fills, line  # noqa: E402
 
 ANSWER = {"start": ("Start date", "March 4, 2025"), "end": ("End date", "March 4, 2025"),
           "join": ("Joining date", "March 14, 2025"), "arrive": ("Arrival date", "March 4, 2025"),
-          "depart": ("Departure date", "March 4, 2025"), "return": ("Return date", "March 4, 2025")}
+          "depart": ("Departure date", "March 4, 2025"), "return": ("Return date", "March 4, 2025"),
+          "visit": ("Visit date", "March 4, 2025"), "leave": ("Leave date", "11/20/2004")}
 
 
 @unittest.skipUnless(BROWSER, "needs a browser: FORMWRIGHT_BROWSER_TESTS=1")
@@ -62,6 +67,15 @@ class DateText(unittest.TestCase):
         l, rec = self.reply("return")
         self.assertEqual(rec, "2025-03-05", l)
         self.assertTrue(l.startswith("NOT DONE "), l)
+
+    def test_a_box_that_opens_a_calendar_is_read_by_what_it_shows(self):
+        self.check_ok("visit", "2025-03-04")
+
+    def test_a_month_first_answer_is_read_as_a_date(self):
+        l, rec = self.reply("leave")
+        self.assertEqual(rec, "2004-11-20", l)
+        self.assertTrue(l.startswith("UNSURE "), l)
+        self.assertIn("the date text remained", l)
 
 
 if __name__ == "__main__":

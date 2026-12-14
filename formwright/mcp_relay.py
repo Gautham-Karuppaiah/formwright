@@ -5,7 +5,8 @@ keeps each element's ref on the element itself, with the number its connection g
 that starts again with each connection. A server started per session connects to the browser anew, so the refs the
 page still carries from the earlier connection point at the wrong frame or at another element. This relay starts the
 server once and holds its one connection; each session talks to the relay over HTTP, and every tool call and reply
-passes through unchanged.
+passes through unchanged. The server's notice that its tool list changed is passed to the session on its next tool
+reply, so tools a server adds mid-run (Workday's, once a Workday page is open) reach the model.
 
 `python -m formwright.mcp_relay SPEC READY` — SPEC: a JSON file {command, args, env, cwd, log}; READY: the file the
 relay writes its URL to once it serves. `relay(entry, cwd, log)` runs it for the length of a with-block.
@@ -27,22 +28,36 @@ async def _serve(spec, ready):
     import uvicorn
     from mcp import ClientSession, types
     from mcp.client.stdio import StdioServerParameters, stdio_client
-    from mcp.server.lowlevel import Server
+    from mcp.server.lowlevel import NotificationOptions, Server
 
     params = StdioServerParameters(command=spec["command"], args=spec["args"], cwd=spec.get("cwd"),
                                    env={**os.environ, **(spec.get("env") or {})})
     with open(spec["log"], "a", encoding="utf-8") as errlog:
         async with stdio_client(params, errlog=errlog) as (read, write):
-            async with ClientSession(read, write) as child:
+            changed = []
+
+            async def on_child(message):
+                if isinstance(message, types.ToolListChangedNotification):
+                    changed.append(True)
+
+            async with ClientSession(read, write, message_handler=on_child) as child:
                 await child.initialize()
 
                 async def list_tools(ctx, params):
                     return await child.list_tools()
 
                 async def call_tool(ctx, params):
-                    return await child.call_tool(params.name, params.arguments)
+                    result = await child.call_tool(params.name, params.arguments)
+                    if changed:
+                        changed.clear()
+                        await ctx.session.send_notification(types.ToolListChangedNotification(),
+                                                            related_request_id=ctx.request_id)
+                    return result
 
-                app = Server("pw", on_list_tools=list_tools, on_call_tool=call_tool).streamable_http_app()
+                lowlevel = Server("pw", on_list_tools=list_tools, on_call_tool=call_tool)
+                own = lowlevel.create_initialization_options
+                lowlevel.create_initialization_options = lambda *a, **k: own(NotificationOptions(tools_changed=True))
+                app = lowlevel.streamable_http_app()
                 sock = socket.socket()
                 sock.bind(("127.0.0.1", 0))
                 server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))

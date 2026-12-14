@@ -230,5 +230,36 @@ for (const tool of tools.browserTools) {
     }
   };
 }
+// FORMWRIGHT_WORKDAY_ON_ARRIVAL=1: the Workday tools are offered only once a page on Workday is open. They carry every
+// wrapper above, then leave the startup list and are listed through the server's page-tool list (the one it announces
+// changes of), so a run that never reaches Workday never carries them.
+if (process.env.FORMWRIGHT_WORKDAY_ON_ARRIVAL === '1') {
+  const late = tools.browserTools.filter(t => t.schema.name.startsWith('workday_'));
+  tools.browserTools.splice(0, Infinity, ...tools.browserTools.filter(t => !late.includes(t)));
+  const onWorkday = url => { try { const h = new URL(url).hostname; return h.endsWith('.myworkdayjobs.com') || h.endsWith('.myworkday.com'); } catch { return false; } };
+  const toJSON = require(pkg + '/lib/utilsBundle').z.toJSONSchema;
+  const offer = context => {
+    if (context.formwrightWorkday || !onWorkday(context.currentTab?.()?.page?.url() || '')) return false;
+    context.formwrightWorkday = late.map(t => ({
+      schema: { name: t.schema.name, description: t.schema.description, inputSchema: toJSON(t.schema.inputSchema),
+                annotations: { title: t.schema.title, readOnlyHint: t.schema.type === 'readOnly' } },
+      handle: (params, response) => t.handle(context, t.schema.inputSchema.parse(params), response),
+    }));
+    const own = context.currentWebMCPTools.bind(context);
+    context.currentWebMCPTools = () => [...own(), ...context.formwrightWorkday];
+    context.maybeNotifyWebMCPToolsChanged();
+    return true;
+  };
+  for (const tool of tools.browserTools) {
+    const handle = tool.handle;
+    tool.handle = async (context, params, response) => {
+      try { return await handle(context, params, response); }
+      finally {
+        if (offer(context))
+          response.addTextResult(`This page is a Workday application: ${late.map(t => t.schema.name).join(', ')} are now available for its form pages.`);
+      }
+    };
+  }
+}
 libCli.decorateProgram(program);
 program.parse(['node', 'cli', 'mcp', ...process.argv.slice(3)]);

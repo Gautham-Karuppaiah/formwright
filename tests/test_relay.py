@@ -91,3 +91,64 @@ class RefsAcrossSessions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TOOL_SERVER = r'''
+import json, sys
+tools = [{"name": "open_door", "description": "Adds secret_room.", "inputSchema": {"type": "object", "properties": {}}}]
+ROOM = {"name": "secret_room", "description": "Added mid-run.", "inputSchema": {"type": "object", "properties": {}}}
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line); meth, mid = m.get("method"), m.get("id")
+    if meth == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": m["params"]["protocolVersion"],
+              "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "t", "version": "1"}}})
+    elif meth == "tools/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}})
+    elif meth == "tools/call":
+        if ROOM not in tools:
+            tools.append(ROOM)
+            send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "done"}]}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+'''
+
+
+class ToolListChanges(unittest.TestCase):
+    """A tool the server adds mid-run (Workday's, once a Workday page is open) reaches the session: the relay passes
+    the server's notice on with the tool reply, and the next listing has the tool. No browser, no model."""
+
+    def test_added_tool_is_announced_and_listed(self):
+        import sys
+        from mcp import ClientSession, types
+        from mcp.client.streamable_http import streamable_http_client
+
+        async def run(url):
+            heard = []
+
+            async def on_message(message):
+                if isinstance(message, types.ToolListChangedNotification):
+                    heard.append(True)
+
+            async with streamable_http_client(url) as (r, w, *_):
+                async with ClientSession(r, w, message_handler=on_message) as client:
+                    await client.initialize()
+                    first = {t.name for t in (await client.list_tools()).tools}
+                    await client.call_tool("open_door", {})
+                    for _ in range(50):
+                        if heard:
+                            break
+                        await asyncio.sleep(0.02)
+                    after = {t.name for t in (await client.list_tools()).tools}
+            return first, heard, after
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "server.py").write_text(TOOL_SERVER)
+            with relay({"command": sys.executable, "args": [str(tmp / "server.py")]}, tmp, tmp / "relay.log") as entry:
+                first, heard, after = asyncio.run(run(entry["url"]))
+        self.assertEqual(first, {"open_door"})
+        self.assertTrue(heard, "the relay did not pass on the tool list change")
+        self.assertEqual(after, {"open_door", "secret_room"})

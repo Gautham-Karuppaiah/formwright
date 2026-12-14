@@ -7,6 +7,8 @@ import asyncio
 import functools
 import http.server
 import os
+import urllib.parse
+import time
 import re
 import sys
 import tempfile
@@ -71,9 +73,26 @@ SAME_AS = [
 ]
 
 
+class Pages(http.server.SimpleHTTPRequestHandler):
+    """The test pages, plus /slow?ms=N: an empty reply after N ms, scaled by PRACTICE_SPEED like every
+    page delay. A page that stands in for a server answer waits on this request, as a real site's answer is one."""
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        if url.path != "/slow":
+            return super().do_GET()
+        ms = float(urllib.parse.parse_qs(url.query).get("ms", ["0"])[0])
+        time.sleep(ms * float(os.environ.get("PRACTICE_SPEED") or 1) / 1000)
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
 def serve():
-    h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=PAGES)
-    h.log_message = lambda *a: None
+    h = functools.partial(Pages, directory=PAGES)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv

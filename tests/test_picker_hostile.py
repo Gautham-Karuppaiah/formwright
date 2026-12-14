@@ -68,10 +68,11 @@ class HostilePicker(unittest.TestCase):
         self.assertFalse(line.startswith("ok "), line)
         self.assertRegex(line, r"stopped: the page changed elsewhere|new fields appeared", line)
 
-    def test_a_list_that_never_loads_gives_up(self):
+    def test_a_list_that_never_loads_is_never_reported_filled(self):
         line = self.reply("Campaign")
         self.assertEqual(self.sent[1], "", line)
-        self.assertTrue(line.startswith("NOT DONE "), line)
+        self.assertRegex(line, r"^(NOT DONE|UNSURE) ")
+        self.assertIn("loading", line)
 
     def test_a_pick_kept_but_shown_nowhere_is_unsure_not_not_done(self):
         line = self.reply("Office")

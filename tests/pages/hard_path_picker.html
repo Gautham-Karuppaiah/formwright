@@ -128,25 +128,25 @@ What each question would send is the full path of the picked leaf ("Job Board �
       lb.innerHTML = '<div class="loading">Loading…</div>';
       if (busyAttr) lb.setAttribute('aria-busy', 'true');
       const at = [...path];
-      setTimeout(() => {
+      HARD.server(HARD.between(300, 1200)).then(() => {
         if (!panel || t !== ticket) return;
         const lvl = at.reduce((n, k) => n[k], tree);
         draw(Object.keys(lvl).map(k => ({ text: k, more: !!lvl[k],
           act: () => lvl[k] ? (path.push(k), load()) : pick([...at, k]) })), false);
-      }, HARD.between(300, 1200));
+      });
     };
     const search = text => {
       const t = ++ticket;
       const lb = panel.querySelector('.lb');
       lb.innerHTML = '<div class="loading">Searching…</div>';
       if (busyAttr) lb.setAttribute('aria-busy', 'true');
-      setTimeout(() => {
+      HARD.server(HARD.between(300, 1000)).then(() => {
         if (!panel || t !== ticket) return;
         const f = text.trim().toLowerCase();
         if (!f) { path = []; return load(); }
         const hits = leavesOf(tree).filter(p => p[p.length - 1].toLowerCase().includes(f));
         draw(hits.map(p => ({ text: p[p.length - 1], sub: p.slice(0, -1).join(' / '), act: () => pick(p) })), true);
-      }, HARD.between(300, 1000));
+      });
     };
     const open = () => {
       panel = document.createElement('div');

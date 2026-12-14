@@ -93,7 +93,7 @@ What each question would send is in HARD.sent (several picks joined by "|", sort
               text.addEventListener('click', () => {
                 const open = li.getAttribute('aria-expanded') !== 'true';
                 li.setAttribute('aria-expanded', String(open)); g.hidden = !open;
-                if (open && !filled) { filled = true; g.innerHTML = '<li>Loading…</li>'; setTimeout(() => { g.innerHTML = ''; add(g, v, [...path, k]); }, HARD.between(300, 800)); }
+                if (open && !filled) { filled = true; g.innerHTML = '<li>Loading…</li>'; HARD.server(HARD.between(300, 800)).then(() => { g.innerHTML = ''; add(g, v, [...path, k]); }); }
               });
             } else {
               li.setAttribute('aria-selected', String(draft[0] === [...path, k].join(' › ')));
@@ -116,7 +116,7 @@ What each question would send is in HARD.sent (several picks joined by "|", sort
         s.addEventListener('input', () => {
           const t = ++ticket;
           items.innerHTML = 'Searching…';
-          setTimeout(() => { if (t === ticket) drawFlat(o.items.filter(n => n.toLowerCase().includes(s.value.trim().toLowerCase()))); }, HARD.between(300, 800));
+          HARD.server(HARD.between(300, 800)).then(() => { if (t === ticket) drawFlat(o.items.filter(n => n.toLowerCase().includes(s.value.trim().toLowerCase()))); });
         });
       }
       dlg.focus();

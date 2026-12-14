@@ -122,7 +122,15 @@ async function personFirst(page, what, person, plain, { target, budget, text = f
       act?.own?.dispose().catch(() => {});
       throw error;
     }
-    const result = await plain(act);
+    let result;
+    try {
+      result = await plain(act);
+    } catch (plainError) {
+      // Both failed: the reply keeps what the person-like try established and the direct action's own error.
+      if (plainError && typeof plainError === 'object')
+        plainError.message = `${error?.message || error}\nThe direct ${what} also failed: ${plainError.message}`;
+      throw plainError;
+    }
     const why = String(error?.message || error).split('\n')[0];
     const msg = `The person-like ${what} could not finish (${why}); a direct ${what} was made.`;
     if (store?.ctl) (store.ctl.inputNotes ??= []).push(msg);

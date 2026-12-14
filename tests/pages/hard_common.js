@@ -15,6 +15,8 @@
     pickOf: arr => arr[Math.floor(rnd() * arr.length)],
     shuffle: arr => { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; },
     sleep: ms => new Promise(r => setTimeout(r, ms)),
+    // a server answer: a real request the test server holds for ms (tests/probe_tree_gaps.py /slow)
+    server: ms => fetch(`/slow?ms=${ms}`, { cache: 'no-store' }).then(r => r.text()),
     sent: {},
     submitted: 0,
     log: [],

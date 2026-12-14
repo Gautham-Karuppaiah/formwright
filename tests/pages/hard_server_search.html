@@ -105,14 +105,14 @@ What each question would send is in HARD.sent; HARD.submitted counts form sends.
       const ms = Math.max(250, 1300 - 180 * f.length) + HARD.between(0, 250);
       const first = o.emptyFirst && !list;
       if (first) show([]);
-      setTimeout(() => {
+      HARD.server(ms + (first ? 1000 : 0)).then(() => {
         pending--;
         if (document.activeElement !== inp) return;
         let hits = f ? o.items.filter(t => t.toLowerCase().includes(f)) : (o.multi ? o.items : []);
         hits = hits.slice(0, o.cap || 50);
         if (o.creatable && f && !o.items.some(t => t.toLowerCase() === f)) hits = ['\u0000' + text.trim(), ...hits];
         show(hits);
-      }, ms + (first ? 1000 : 0));
+      });
     };
     inp.addEventListener('input', () => {
       if (!o.multi && chosen.length && inp.value !== chosen[0]) { chosen = []; sendNow(); }

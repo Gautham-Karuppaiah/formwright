@@ -11,7 +11,7 @@
   .list [role=option]:hover { background: #def; }
 </style></head>
 <body>
-<!-- A box taking several picks: typing alone shows nothing, Enter asks the "server" and shows results a moment later,
+<!-- A box taking several picks: typing alone shows nothing, Enter asks the server (a request answered 700 ms later),
      a click on a result adds it as a chip and leaves the list open. Select-all in the empty box selects every list
      item and moves the focus into the list. -->
 <div class="q" id="q-tools">
@@ -72,7 +72,7 @@ function widget(id) {
     }
     if (e.key === 'Enter' && !input.form) {
       const q = input.value.trim().toLowerCase();
-      setTimeout(() => show(DATA[id].filter(t => t.toLowerCase().includes(q))), 700);
+      fetch('/slow?ms=700', { cache: 'no-store' }).then(() => show(DATA[id].filter(t => t.toLowerCase().includes(q))));
     }
     if (e.key === 'Escape') list.hidden = true;
   });
